@@ -972,7 +972,7 @@ class MainWindow(QMainWindow):
         force: bool = False,
     ) -> None:
         """Trigger a Turso cloud sync cycle using the unified sync engine."""
-        skip_reconcile = getattr(self, "_skip_next_reconcile", False)
+        skip_reconcile = self._skip_next_reconcile
         self._skip_next_reconcile = False
         rb_running = is_rekordbox_running()
 

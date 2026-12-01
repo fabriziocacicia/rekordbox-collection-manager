@@ -80,6 +80,7 @@ class PlaylistsView(QWidget):
 
         self.active_loader_worker: Optional[PlaylistLoaderWorker] = None
         self.active_tracks_worker: Optional[PlaylistTracksWorker] = None
+        self._is_loading_tree: bool = False
         self._pending_open_target: Optional[tuple] = None
 
         # Debounce timer for in-playlist search
@@ -309,6 +310,7 @@ class PlaylistsView(QWidget):
         """Assign active database engine and initiate asynchronous playlist tree load."""
         self.engine = engine
         self.db_path = db_path
+        self._pending_open_target = None
         self.table.set_engine(engine)
         self._load_playlists_tree()
 
@@ -514,6 +516,7 @@ class PlaylistsView(QWidget):
 
         stop_worker(self.active_loader_worker)
 
+        self._is_loading_tree = True
         self.tree_header_label.setText("PLAYLISTS (Loading...)")
         self.active_loader_worker = PlaylistLoaderWorker(
             self.engine, include_deleted=self.show_deleted, parent=self
@@ -527,6 +530,7 @@ class PlaylistsView(QWidget):
     def _on_tree_loaded(
         self, tree_data: List[Dict[str, Any]], force_reload_selected: bool = False
     ) -> None:
+        self._is_loading_tree = False
         # Preserve expanded folder IDs before clearing tree
         expanded_ids = set()
         for item in iter_tree_items(self.tree):
@@ -563,6 +567,8 @@ class PlaylistsView(QWidget):
             self._select_first_playlist()
 
     def _on_tree_error(self, err_msg: str) -> None:
+        self._is_loading_tree = False
+        self._pending_open_target = None
         self.tree_header_label.setText("PLAYLISTS (Error)")
         self.status_label.setText(f"❌ Error loading playlists: {err_msg}")
         self.notify_status.emit(f"Error loading playlists: {err_msg}")
@@ -966,7 +972,7 @@ class PlaylistsView(QWidget):
         if not playlist_id_or_name:
             return False
 
-        if self.active_loader_worker and self.active_loader_worker.isRunning():
+        if self._is_loading_tree:
             self._pending_open_target = (playlist_id_or_name, force_reload)
             return True
 
@@ -1019,6 +1025,8 @@ class PlaylistsView(QWidget):
 
     def cleanup(self) -> None:
         """Stop background playlist workers and timers cleanly."""
+        self._is_loading_tree = False
+        self._pending_open_target = None
         if hasattr(self, "search_debounce_timer"):
             self.search_debounce_timer.stop()
         for attr in ("active_loader_worker", "active_tracks_worker", "active_worker"):
