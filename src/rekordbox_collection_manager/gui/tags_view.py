@@ -84,6 +84,7 @@ class TagsView(QWidget):
         self.active_loader_worker: Optional[TagsTreeLoaderWorker] = None
         self.active_tracks_worker: Optional[TagTracksWorker] = None
         self.active_sort_worker: Optional[TagSortWorker] = None
+        self._pending_open_target: Optional[tuple] = None
 
         # Debounce timer for in-tag search
         self.search_debounce_timer = QTimer(self)
@@ -373,8 +374,14 @@ class TagsView(QWidget):
                 if node and str(node.get("id")) in expanded_ids:
                     item.setExpanded(True)
 
-        # If a tag was previously selected or deep-linked, restore it; otherwise select first standard tag
-        if selected_id:
+        # If a tag was deep-linked while tree was loading, previously selected, or first standard tag
+        pending = self._pending_open_target
+        self._pending_open_target = None
+        if pending:
+            found = self.open_tag_by_id_or_name(pending[0], force_reload=pending[1])
+            if not found:
+                self._select_first_tag()
+        elif selected_id:
             found = self.open_tag_by_id_or_name(selected_id, force_reload=force_reload_selected)
             if not found:
                 self._select_first_tag()
@@ -997,6 +1004,10 @@ class TagsView(QWidget):
         """
         if not tag_id_or_name:
             return False
+
+        if self.active_loader_worker and self.active_loader_worker.isRunning():
+            self._pending_open_target = (tag_id_or_name, force_reload)
+            return True
 
         q_str = str(tag_id_or_name).strip().lower()
         # Collect candidate matching strings

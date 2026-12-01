@@ -151,6 +151,7 @@ class MainWindow(QMainWindow):
         self._initial_sync_done: bool = False
         self._skip_next_reconcile: bool = False
         self._dirty_views: Set[int] = set()
+        self._uninitialized_views: Set[int] = set()
 
         self.nav_items = [
             {
@@ -455,6 +456,30 @@ class MainWindow(QMainWindow):
         # 4. Native Application Menu Bar
         self._setup_menu_bar()
 
+    def _ensure_view_loaded(self, page_id: int) -> bool:
+        """Lazily initialize a view with the active DB engine on first visit."""
+        if self.engine is None or page_id not in self._uninitialized_views:
+            return False
+        self._uninitialized_views.discard(page_id)
+        self._dirty_views.discard(page_id)
+        if page_id == 0:
+            self.tracks_view.set_engine(self.engine, total_tracks=self.total_tracks, db_path=self.db_path)
+        elif page_id == 1:
+            self.playlists_view.set_engine(self.engine, db_path=self.db_path)
+        elif page_id == 2:
+            self.tags_view.set_engine(self.engine, db_path=self.db_path)
+        elif page_id == 3:
+            self.history_view.set_data(self.engine, self.history_records, db_path=self.db_path)
+        elif page_id == 4:
+            self.play_count_view.set_engine(self.engine, db_path=self.db_path)
+        elif page_id == 5:
+            self.replace_file_view.set_engine(self.engine, db_path=self.db_path)
+        elif page_id == 6:
+            self.analytics_view.set_engine(self.engine, db_path=self.db_path)
+        elif page_id == 7:
+            self.stores_view.set_engine(self.engine, db_path=self.db_path)
+        return True
+
     def _on_nav_clicked(self, page_id: int) -> None:
         curr = self.stacked_widget.currentIndex()
         if page_id != curr:
@@ -465,7 +490,9 @@ class MainWindow(QMainWindow):
                         self.nav_buttons[curr].setChecked(True)
                     return
 
-        if page_id == curr:
+        just_loaded = self._ensure_view_loaded(page_id)
+
+        if page_id == curr and not just_loaded:
             if page_id == 0 and hasattr(self.tracks_view, "reset_to_list"):
                 self.tracks_view.reset_to_list()
                 if hasattr(self.tracks_view, "refresh"):
@@ -488,17 +515,19 @@ class MainWindow(QMainWindow):
             if page_id in self._dirty_views:
                 self.tracks_view.refresh(preserve_scroll=True)
                 self._dirty_views.discard(0)
-            elif self.tracks_view.stack.currentIndex() == 1 and hasattr(self.tracks_view.detail_view, "reload_track"):
+            elif not just_loaded and self.tracks_view.stack.currentIndex() == 1 and hasattr(self.tracks_view.detail_view, "reload_track"):
                 if not self.tracks_view.detail_view.has_staged_changes():
                     self.tracks_view.detail_view.reload_track()
         elif page_id == 1 and hasattr(self, "playlists_view"):
-            self.playlists_view.refresh(force_reload_tracks=True)
-            self._dirty_views.discard(1)
+            if not just_loaded:
+                self.playlists_view.refresh(force_reload_tracks=True)
+                self._dirty_views.discard(1)
             if is_turso_configured() and not is_rekordbox_running():
                 self.trigger_sync(background=True, create_backup=False)
         elif page_id == 2 and hasattr(self, "tags_view"):
-            self.tags_view.refresh(force_reload_tracks=True)
-            self._dirty_views.discard(2)
+            if not just_loaded:
+                self.tags_view.refresh(force_reload_tracks=True)
+                self._dirty_views.discard(2)
         elif page_id == 4 and hasattr(self, "play_count_view"):
             if page_id in self._dirty_views:
                 self.play_count_view.refresh(preserve_scroll=True)
@@ -522,6 +551,7 @@ class MainWindow(QMainWindow):
             if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
                 if not curr_widget.confirm_unsaved_changes():
                     return
+        self._ensure_view_loaded(3)
         if self.nav_buttons and len(self.nav_buttons) > 3:
             self.nav_buttons[3].setChecked(True)
         self.stacked_widget.setCurrentIndex(3)
@@ -535,6 +565,7 @@ class MainWindow(QMainWindow):
             if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
                 if not curr_widget.confirm_unsaved_changes():
                     return
+        self._ensure_view_loaded(1)
         if self.nav_buttons and len(self.nav_buttons) > 1:
             self.nav_buttons[1].setChecked(True)
         self.stacked_widget.setCurrentIndex(1)
@@ -549,6 +580,7 @@ class MainWindow(QMainWindow):
             if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
                 if not curr_widget.confirm_unsaved_changes():
                     return
+        self._ensure_view_loaded(2)
         if self.nav_buttons and len(self.nav_buttons) > 2:
             self.nav_buttons[2].setChecked(True)
         self.stacked_widget.setCurrentIndex(2)
@@ -563,6 +595,7 @@ class MainWindow(QMainWindow):
             if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
                 if not curr_widget.confirm_unsaved_changes():
                     return
+        self._ensure_view_loaded(5)
         if self.nav_buttons and len(self.nav_buttons) > 5:
             self.nav_buttons[5].setChecked(True)
         self.stacked_widget.setCurrentIndex(5)
@@ -576,6 +609,7 @@ class MainWindow(QMainWindow):
             if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
                 if not curr_widget.confirm_unsaved_changes():
                     return
+        self._ensure_view_loaded(0)
         if self.nav_buttons and len(self.nav_buttons) > 0:
             self.nav_buttons[0].setChecked(True)
         self.stacked_widget.setCurrentIndex(0)
@@ -735,15 +769,10 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-        # Populate Views
-        self.history_view.set_data(engine, history_records, db_path=path)
-        self.tracks_view.set_engine(engine, total_tracks=total_tracks, db_path=path)
-        self.playlists_view.set_engine(engine, db_path=path)
-        self.tags_view.set_engine(engine, db_path=path)
-        self.play_count_view.set_engine(engine, db_path=path)
-        self.replace_file_view.set_engine(engine, db_path=path)
-        self.analytics_view.set_engine(engine, db_path=path)
-        self.stores_view.set_engine(engine, db_path=path)
+        # Populate only the currently visible view immediately; defer hidden tabs until first visit
+        self._dirty_views.clear()
+        self._uninitialized_views = {0, 1, 2, 3, 4, 5, 6, 7}
+        self._ensure_view_loaded(self.stacked_widget.currentIndex())
 
         active_hist = sum(1 for r in history_records if not r.get("is_deleted"))
         del_hist = sum(1 for r in history_records if r.get("is_deleted"))
@@ -764,7 +793,6 @@ class MainWindow(QMainWindow):
         )
 
         # Trigger cloud sync on opening our custom manager (DB loader already reconciled unbound playlist)
-        self._dirty_views.clear()
         if not self._initial_sync_done:
             self._initial_sync_done = True
             self._skip_next_reconcile = True
@@ -924,8 +952,13 @@ class MainWindow(QMainWindow):
         all_data_views = {0, 1, 2, 4, 6, 7}  # 0: Tracks, 1: Playlists, 2: Tags, 4: Play Counts, 6: Analytics, 7: Stores
         self._dirty_views.update(all_data_views - {curr_page})
 
-        # Eagerly pre-refresh tracks view in background if it has no unsaved edits
-        if curr_page != 0 and hasattr(self, "tracks_view") and hasattr(self.tracks_view, "refresh"):
+        # Eagerly pre-refresh tracks view in background if already initialized and has no unsaved edits
+        if (
+            curr_page != 0
+            and 0 not in self._uninitialized_views
+            and hasattr(self, "tracks_view")
+            and hasattr(self.tracks_view, "refresh")
+        ):
             if not self.tracks_view.table.has_staged_changes():
                 self.tracks_view.refresh(preserve_scroll=True)
                 self._dirty_views.discard(0)

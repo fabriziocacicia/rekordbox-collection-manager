@@ -78,6 +78,45 @@ class TestViewRefresh(unittest.TestCase):
             win.tracks_view.refresh.assert_called_once_with(preserve_scroll=True)
             self.assertNotIn(0, win._dirty_views)
 
+    @patch("rekordbox_collection_manager.gui.main_window.is_turso_configured", return_value=False)
+    @patch("rekordbox_collection_manager.gui.main_window.is_rekordbox_running", return_value=False)
+    def test_main_window_lazy_loads_hidden_views_on_first_visit(self, mock_rb, mock_turso):
+        with patch.object(MainWindow, "load_database"):
+            win = MainWindow()
+            win.tracks_view.set_engine = MagicMock()
+            win.playlists_view.set_engine = MagicMock()
+            win.playlists_view.refresh = MagicMock()
+            win.tags_view.set_engine = MagicMock()
+            win.tags_view.refresh = MagicMock()
+            win.history_view.set_data = MagicMock()
+            win.play_count_view.set_engine = MagicMock()
+            win.analytics_view.set_engine = MagicMock()
+            win.stores_view.set_engine = MagicMock()
+
+            win._on_db_loaded(self.engine, "fake.db", [], 10, "djmdHistory")
+
+            # Only active tab (0: Tracks) is initialized at load time
+            win.tracks_view.set_engine.assert_called_once_with(self.engine, total_tracks=10, db_path="fake.db")
+            win.playlists_view.set_engine.assert_not_called()
+            win.tags_view.set_engine.assert_not_called()
+            win.history_view.set_data.assert_not_called()
+            win.play_count_view.set_engine.assert_not_called()
+            win.analytics_view.set_engine.assert_not_called()
+            win.stores_view.set_engine.assert_not_called()
+
+            # First visit to Playlists (1) runs set_engine once without redundant refresh
+            win._on_nav_clicked(1)
+            win.playlists_view.set_engine.assert_called_once_with(self.engine, db_path="fake.db")
+            win.playlists_view.refresh.assert_not_called()
+
+            # Second visit to Playlists refreshes normally
+            win._on_nav_clicked(1)
+            win.playlists_view.refresh.assert_called_once_with(force_reload_tracks=True)
+
+            # First visit to History (3) initializes history records
+            win._on_nav_clicked(3)
+            win.history_view.set_data.assert_called_once_with(self.engine, [], db_path="fake.db")
+
     def test_track_detail_view_has_staged_changes(self):
         from rekordbox_collection_manager.gui.track_detail_view import TrackDetailView
 
