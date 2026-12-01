@@ -59,6 +59,7 @@ from rekordbox_collection_manager.gui.workers import (
     BackupWorker,
     DatabaseLoaderWorker,
     SyncWorker,
+    UnboundPlaylistReconcileWorker,
     stop_worker,
     wait_for_retired_workers,
 )
@@ -145,8 +146,10 @@ class MainWindow(QMainWindow):
         self._db_loader: Optional[DatabaseLoaderWorker] = None
         self._backup_worker: Optional[BackupWorker] = None
         self._sync_worker: Optional[SyncWorker] = None
+        self._reconcile_worker: Optional[UnboundPlaylistReconcileWorker] = None
         self._sync_pending: bool = False
         self._initial_sync_done: bool = False
+        self._skip_next_reconcile: bool = False
         self._dirty_views: Set[int] = set()
 
         self.nav_items = [
@@ -760,10 +763,11 @@ class MainWindow(QMainWindow):
             5000,
         )
 
-        # Trigger cloud sync on opening our custom manager
+        # Trigger cloud sync on opening our custom manager (DB loader already reconciled unbound playlist)
         self._dirty_views.clear()
         if not self._initial_sync_done:
             self._initial_sync_done = True
+            self._skip_next_reconcile = True
             self.trigger_sync(background=True, create_backup=True)
 
     def _on_db_error(self, err_msg: str) -> None:
@@ -935,18 +939,43 @@ class MainWindow(QMainWindow):
         force: bool = False,
     ) -> None:
         """Trigger a Turso cloud sync cycle using the unified sync engine."""
-        # Always reconcile πagged-Unbound on sync trigger if Rekordbox is closed
-        if not is_rekordbox_running() and self.engine:
-            try:
-                from rekordbox_collection_manager.unbound_playlist import reconcile_unbound_playlist
-                reconcile_unbound_playlist(engine=self.engine, force=force, create_backup=False)
-            except Exception:
-                pass
+        skip_reconcile = getattr(self, "_skip_next_reconcile", False)
+        self._skip_next_reconcile = False
+        rb_running = is_rekordbox_running()
 
-        if not is_turso_configured():
+        turso_configured = is_turso_configured()
+
+        # Reconcile πagged-Unbound on sync trigger if Rekordbox is closed.
+        # When Turso is configured and running in background, SyncWorker already reconciles.
+        if not skip_reconcile and not rb_running and self.engine:
+            if background:
+                if not turso_configured:
+                    if self._reconcile_worker and self._reconcile_worker.isRunning():
+                        stop_worker(self._reconcile_worker, wait_ms=50)
+                    rec_worker = UnboundPlaylistReconcileWorker(
+                        engine=self.engine,
+                        force=force,
+                        create_backup=False,
+                        parent=None,
+                    )
+                    self._reconcile_worker = rec_worker
+                    rec_worker.finished.connect(
+                        lambda: setattr(self, "_reconcile_worker", None)
+                        if self._reconcile_worker is rec_worker
+                        else None
+                    )
+                    rec_worker.start()
+            else:
+                try:
+                    from rekordbox_collection_manager.unbound_playlist import reconcile_unbound_playlist
+                    reconcile_unbound_playlist(engine=self.engine, force=force, create_backup=False)
+                except Exception:
+                    pass
+
+        if not turso_configured:
             return
 
-        if is_rekordbox_running():
+        if rb_running:
             self.status_bar.showMessage("☁️ Cloud sync deferred: Rekordbox is currently running.", 5000)
             return
 
@@ -1087,6 +1116,9 @@ class MainWindow(QMainWindow):
         if self._sync_worker:
             stop_worker(self._sync_worker, wait_ms=50)
             self._sync_worker = None
+        if self._reconcile_worker:
+            stop_worker(self._reconcile_worker, wait_ms=50)
+            self._reconcile_worker = None
 
         # Auto-reconcile πagged-Unbound on close if Rekordbox is not running
         try:

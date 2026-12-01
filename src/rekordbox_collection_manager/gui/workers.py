@@ -149,41 +149,61 @@ class DatabaseLoaderWorker(QThread):
             if self.isInterruptionRequested():
                 return
 
-            # Clean up duplicate tag associations if Rekordbox is not running
+            # Run startup cleanup and reconciliation once if Rekordbox is not running
+            rb_running = False
             try:
                 from rekordbox_collection_manager.utils import is_rekordbox_running
-                if not is_rekordbox_running():
+                rb_running = is_rekordbox_running()
+            except Exception:
+                pass
+
+            if not rb_running:
+                try:
                     from rekordbox_collection_manager.tags import cleanup_duplicate_song_tags
                     cleanup_duplicate_song_tags(engine)
-            except Exception:
-                pass
-
-            # Auto-reconcile πagged-Unbound playlist on collection load if Rekordbox is not running
-            try:
-                from rekordbox_collection_manager.utils import is_rekordbox_running
-                if not is_rekordbox_running():
+                except Exception:
+                    pass
+                try:
                     from rekordbox_collection_manager.unbound_playlist import reconcile_unbound_playlist
                     reconcile_unbound_playlist(engine=engine, force=True, create_backup=False)
-            except Exception:
-                pass
+                except Exception:
+                    pass
 
-            history_table = detect_history_table(engine)
-            history_records = fetch_history_records(engine, history_table, include_deleted=True)
-            if self.isInterruptionRequested():
-                return
-
-            # Count total tracks (excluding deleted and streaming tracks)
+            # Detect tables and count total tracks on a single shared connection
+            history_table = "djmdHistory"
             total_tracks = 0
             try:
-                content_table = detect_content_table(engine)
                 with engine.connect() as conn:
-                    cols = {r[1] for r in conn.exec_driver_sql(f"PRAGMA table_info({content_table});").fetchall()}
+                    tables = {
+                        r[0]
+                        for r in conn.exec_driver_sql(
+                            "SELECT name FROM sqlite_master WHERE type='table';"
+                        ).fetchall()
+                    }
+                    if "djmdHistory" in tables:
+                        history_table = "djmdHistory"
+                    elif "history" in tables:
+                        history_table = "history"
+
+                    content_table = (
+                        "djmdContent"
+                        if "djmdContent" in tables
+                        else ("content" if "content" in tables else "djmdContent")
+                    )
+                    cols = {
+                        r[1]
+                        for r in conn.exec_driver_sql(f"PRAGMA table_info({content_table});").fetchall()
+                    }
                     del_filter = "WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)" if "rb_local_deleted" in cols else "WHERE 1=1"
                     streaming_filter = build_exclude_streaming_clause(cols, table_alias=None)
                     row = conn.execute(text(f"SELECT count(*) FROM {content_table} {del_filter} {streaming_filter};")).fetchone()
                     total_tracks = int(row[0]) if row else 0
             except Exception:
                 total_tracks = 0
+
+            if self.isInterruptionRequested():
+                return
+            history_records = fetch_history_records(engine, history_table, include_deleted=True)
 
             if self.isInterruptionRequested():
                 return
@@ -282,24 +302,25 @@ class FilterOptionsWorker(QThread):
 
     def run(self) -> None:
         try:
-            if self.isInterruptionRequested():
-                return
-            formats = fetch_distinct_file_types(self.engine)
-            if self.isInterruptionRequested():
-                return
-            keys = fetch_distinct_keys(self.engine)
-            if self.isInterruptionRequested():
-                return
-            tags = fetch_all_tags(self.engine)
-            tag_names = [t.get("name") if isinstance(t, dict) else str(t) for t in tags if t]
-            tag_names = [n for n in tag_names if n]
-            if self.isInterruptionRequested():
-                return
-            playlists = fetch_all_playlists(self.engine)
-            playlist_names = [p.get("name") if isinstance(p, dict) else str(p) for p in playlists if p]
-            playlist_names = [n for n in playlist_names if n]
-            if self.isInterruptionRequested():
-                return
+            with self.engine.connect() as conn:
+                if self.isInterruptionRequested():
+                    return
+                formats = fetch_distinct_file_types(self.engine, conn=conn)
+                if self.isInterruptionRequested():
+                    return
+                keys = fetch_distinct_keys(self.engine, conn=conn)
+                if self.isInterruptionRequested():
+                    return
+                tags = fetch_all_tags(self.engine, conn=conn)
+                tag_names = [t.get("name") if isinstance(t, dict) else str(t) for t in tags if t]
+                tag_names = [n for n in tag_names if n]
+                if self.isInterruptionRequested():
+                    return
+                playlists = fetch_all_playlists(self.engine, conn=conn)
+                playlist_names = [p.get("name") if isinstance(p, dict) else str(p) for p in playlists if p]
+                playlist_names = [n for n in playlist_names if n]
+                if self.isInterruptionRequested():
+                    return
             self.success.emit(formats, keys, tag_names, playlist_names)
         except Exception as e:
             if not self.isInterruptionRequested():
@@ -1177,12 +1198,14 @@ class UnboundPlaylistReconcileWorker(QThread):
         engine: Optional[Engine] = None,
         db_path: Optional[str] = None,
         force: bool = False,
+        create_backup: bool = True,
         parent: Optional[Any] = None,
     ):
         super().__init__(parent)
         self.engine = engine
         self.db_path = db_path
         self.force = force
+        self.create_backup = create_backup
 
     def run(self) -> None:
         try:
@@ -1194,6 +1217,7 @@ class UnboundPlaylistReconcileWorker(QThread):
                 engine=self.engine,
                 db_path=self.db_path,
                 force=self.force,
+                create_backup=self.create_backup,
             )
             if self.isInterruptionRequested():
                 return

@@ -4,8 +4,9 @@ import argparse
 import os
 import sys
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 import questionary
 from sqlalchemy import text
@@ -858,17 +859,18 @@ def fetch_track_full_details(
     return track
 
 
-def fetch_all_playlists(engine: Engine) -> List[Dict[str, Any]]:
+def fetch_all_playlists(engine: Engine, conn: Optional[Any] = None) -> List[Dict[str, Any]]:
     """Fetch all standard user playlists from Rekordbox database.
 
     Filters for standard playlists (Attribute = 0) and non-deleted entries.
     Returns a list of dicts: [{'id': str, 'name': str, 'parent_id': Optional[str]}],
     sorted alphabetically by Name.
     """
-    with engine.connect() as conn:
+    ctx = nullcontext(conn) if conn is not None else engine.connect()
+    with ctx as c:
         cols = {
             r[1]
-            for r in conn.exec_driver_sql("PRAGMA table_info(djmdPlaylist);").fetchall()
+            for r in c.exec_driver_sql("PRAGMA table_info(djmdPlaylist);").fetchall()
         }
         if not cols:
             return []
@@ -889,7 +891,7 @@ def fetch_all_playlists(engine: Engine) -> List[Dict[str, Any]]:
               AND Name IS NOT NULL AND TRIM(Name) != ''
             ORDER BY lower(Name) ASC;
         """
-        rows = conn.execute(text(sql)).fetchall()
+        rows = c.execute(text(sql)).fetchall()
         return [
             {
                 "id": str(r[0]),
@@ -901,12 +903,13 @@ def fetch_all_playlists(engine: Engine) -> List[Dict[str, Any]]:
         ]
 
 
-def fetch_distinct_keys(engine: Engine) -> List[str]:
+def fetch_distinct_keys(engine: Engine, conn: Optional[Any] = None) -> List[str]:
     """Fetch distinct musical keys present in the Rekordbox library."""
-    with engine.connect() as conn:
+    ctx = nullcontext(conn) if conn is not None else engine.connect()
+    with ctx as c:
         tables = {
             r[0]
-            for r in conn.exec_driver_sql(
+            for r in c.exec_driver_sql(
                 "SELECT name FROM sqlite_master WHERE type='table';"
             ).fetchall()
         }
@@ -917,7 +920,7 @@ def fetch_distinct_keys(engine: Engine) -> List[str]:
         if table_name:
             cols = {
                 r[1]
-                for r in conn.exec_driver_sql(f"PRAGMA table_info({table_name});").fetchall()
+                for r in c.exec_driver_sql(f"PRAGMA table_info({table_name});").fetchall()
             }
             if "KeyID" in cols:
                 del_clause = (
@@ -935,27 +938,28 @@ def fetch_distinct_keys(engine: Engine) -> List[str]:
                       {del_clause} {streaming_clause}
                     ORDER BY k.ScaleName;
                 """
-                rows = conn.exec_driver_sql(sql).fetchall()
+                rows = c.exec_driver_sql(sql).fetchall()
                 return [str(r[0]).strip() for r in rows if r[0] and str(r[0]).strip()]
 
         # Fallback if KeyID column is not present in collection table
-        rows = conn.exec_driver_sql(
+        rows = c.exec_driver_sql(
             "SELECT DISTINCT ScaleName FROM djmdKey WHERE ScaleName IS NOT NULL AND TRIM(ScaleName) != '' ORDER BY ScaleName;"
         ).fetchall()
         return [str(r[0]).strip() for r in rows if r[0] and str(r[0]).strip()]
 
 
-def fetch_distinct_file_types(engine: Engine) -> List[str]:
+def fetch_distinct_file_types(engine: Engine, conn: Optional[Any] = None) -> List[str]:
     """Fetch distinct audio file formats (e.g. MP3, AIFF, FLAC, WAV, M4A) present in the database.
 
     Dynamically queries djmdContent / content (ignoring soft-deleted and streaming tracks),
     mapping Rekordbox FileType IDs and inspecting file extensions.
     Returns an alphabetically sorted list of uppercase format strings (e.g. ['AIFF', 'M4A', 'MP3', 'WAV']).
     """
-    with engine.connect() as conn:
+    ctx = nullcontext(conn) if conn is not None else engine.connect()
+    with ctx as c:
         tables = {
             r[0]
-            for r in conn.exec_driver_sql(
+            for r in c.exec_driver_sql(
                 "SELECT name FROM sqlite_master WHERE type='table';"
             ).fetchall()
         }
@@ -965,7 +969,7 @@ def fetch_distinct_file_types(engine: Engine) -> List[str]:
 
         cols = {
             r[1]
-            for r in conn.exec_driver_sql(f"PRAGMA table_info({table_name});").fetchall()
+            for r in c.exec_driver_sql(f"PRAGMA table_info({table_name});").fetchall()
         }
         del_filter = (
             "AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)"
@@ -979,7 +983,7 @@ def fetch_distinct_file_types(engine: Engine) -> List[str]:
 
         # 1. Inspect FileType integer column if present
         if "FileType" in cols:
-            ft_rows = conn.exec_driver_sql(
+            ft_rows = c.exec_driver_sql(
                 f"SELECT DISTINCT FileType FROM {table_name} WHERE FileType IS NOT NULL {del_filter} {streaming_filter};"
             ).fetchall()
             for r in ft_rows:
@@ -999,7 +1003,7 @@ def fetch_distinct_file_types(engine: Engine) -> List[str]:
             elif "FileType" in cols:
                 ft_cond = "AND FileType IS NULL"
 
-            fn_rows = conn.exec_driver_sql(
+            fn_rows = c.exec_driver_sql(
                 f"SELECT DISTINCT {target_col} FROM {table_name} WHERE {target_col} IS NOT NULL AND TRIM({target_col}) != '' {ft_cond} {del_filter} {streaming_filter};"
             ).fetchall()
             for r in fn_rows:
@@ -1169,17 +1173,18 @@ def remove_track_from_playlist(
             return (res.rowcount or 0) > 0
 
 
-def fetch_all_tags(engine: Engine) -> List[Dict[str, Any]]:
+def fetch_all_tags(engine: Engine, conn: Optional[Any] = None) -> List[Dict[str, Any]]:
     """Fetch all user My Tags from Rekordbox database.
 
     Filters for standard selectable tags (Attribute = 0) and non-deleted entries.
     Returns a list of dicts: [{'id': str, 'name': str, 'parent_id': Optional[str]}],
     sorted alphabetically by Name.
     """
-    with engine.connect() as conn:
+    ctx = nullcontext(conn) if conn is not None else engine.connect()
+    with ctx as c:
         cols = {
             r[1]
-            for r in conn.exec_driver_sql("PRAGMA table_info(djmdMyTag);").fetchall()
+            for r in c.exec_driver_sql("PRAGMA table_info(djmdMyTag);").fetchall()
         }
         if not cols:
             return []
@@ -1199,7 +1204,7 @@ def fetch_all_tags(engine: Engine) -> List[Dict[str, Any]]:
               AND Name IS NOT NULL AND TRIM(Name) != ''
             ORDER BY lower(Name) ASC;
         """
-        rows = conn.execute(text(sql)).fetchall()
+        rows = c.execute(text(sql)).fetchall()
         return [
             {
                 "id": str(r[0]),

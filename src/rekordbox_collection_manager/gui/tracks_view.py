@@ -475,12 +475,13 @@ class TracksView(QWidget):
 
         if sync or is_in_memory:
             try:
-                formats = fetch_distinct_file_types(self.engine)
-                keys = fetch_distinct_keys(self.engine)
-                tags = fetch_all_tags(self.engine)
-                tag_names = [t.get("name") if isinstance(t, dict) else str(t) for t in tags if t]
-                playlists = fetch_all_playlists(self.engine)
-                playlist_names = [p.get("name") if isinstance(p, dict) else str(p) for p in playlists if p]
+                with self.engine.connect() as conn:
+                    formats = fetch_distinct_file_types(self.engine, conn=conn)
+                    keys = fetch_distinct_keys(self.engine, conn=conn)
+                    tags = fetch_all_tags(self.engine, conn=conn)
+                    tag_names = [t.get("name") if isinstance(t, dict) else str(t) for t in tags if t]
+                    playlists = fetch_all_playlists(self.engine, conn=conn)
+                    playlist_names = [p.get("name") if isinstance(p, dict) else str(p) for p in playlists if p]
                 self._on_filter_options_loaded(
                     formats,
                     keys,
@@ -507,6 +508,9 @@ class TracksView(QWidget):
         self.key_filter_widget.set_items(keys)
         self.tag_filter_widget.set_items(tag_names)
         self.playlist_filter_widget.set_items(playlist_names)
+        if hasattr(self, "table"):
+            self.table.set_available_tags(tag_names)
+            self.table.set_available_playlists(playlist_names)
 
     def _on_search_text_changed(self, text: str) -> None:
         self.search_debounce_timer.start()
