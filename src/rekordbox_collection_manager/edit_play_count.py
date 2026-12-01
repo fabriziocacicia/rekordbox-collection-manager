@@ -73,6 +73,48 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 
 
+def _batch_fetch_track_names_map(
+    conn: Any,
+    content_ids: List[str],
+    id_col: str,
+    base_sql: str,
+    order_by_sql: str,
+) -> Dict[str, List[str]]:
+    """Batch-fetch ordered, deduplicated tag or playlist names for matched ContentIDs."""
+    if not content_ids:
+        return {}
+
+    target_set = set(content_ids)
+    params: Dict[str, Any] = {}
+    id_filter = ""
+    if len(target_set) <= 900:
+        placeholders = []
+        for idx, cid in enumerate(target_set):
+            p_key = f"cid_{idx}"
+            placeholders.append(f":{p_key}")
+            params[p_key] = cid
+        id_filter = f" AND {id_col} IN ({', '.join(placeholders)})"
+
+    sql = f"{base_sql}{id_filter} ORDER BY {order_by_sql};"
+    rows = conn.execute(text(sql), params).fetchall()
+
+    result: Dict[str, List[str]] = {}
+    for row in rows:
+        raw_cid, raw_name = row[0], row[1]
+        if raw_cid is None or raw_name is None:
+            continue
+        cid = str(raw_cid)
+        if len(target_set) > 900 and cid not in target_set:
+            continue
+        name_str = str(raw_name).strip()
+        if not name_str:
+            continue
+        lst = result.setdefault(cid, [])
+        if name_str not in lst:
+            lst.append(name_str)
+    return result
+
+
 def search_tracks(
     engine: Engine,
     query: str = "",
@@ -103,9 +145,6 @@ def search_tracks(
     file format, multi-tag filtering with match mode ('any'/'all'/'none'), multi-playlist
     filtering with match mode ('any'/'all'/'none'), streaming exclusion, and column sorting.
     """
-    if table_name is None:
-        table_name = detect_content_table(engine)
-
     query_str = query.strip()
     pattern = f"%{query_str}%"
     starts_with = f"{query_str}%"
@@ -114,15 +153,23 @@ def search_tracks(
 
     records: List[Dict[str, Any]] = []
     with engine.connect() as conn:
-        cols = {
-            r[1]
-            for r in conn.exec_driver_sql(f"PRAGMA table_info({table_name});").fetchall()
-        }
-
         all_tables_res = conn.exec_driver_sql(
             "SELECT name FROM sqlite_master WHERE type='table';"
         ).fetchall()
         existing_tables = {r[0] for r in all_tables_res}
+
+        if table_name is None:
+            if "djmdContent" in existing_tables:
+                table_name = "djmdContent"
+            elif "content" in existing_tables:
+                table_name = "content"
+            else:
+                table_name = "djmdContent"
+
+        cols = {
+            r[1]
+            for r in conn.exec_driver_sql(f"PRAGMA table_info({table_name});").fetchall()
+        }
 
         if table_name == "djmdContent":
             joins = []
@@ -154,7 +201,10 @@ def search_tracks(
 
             has_my_tag = "djmdSongMyTag" in existing_tables and "djmdMyTag" in existing_tables
             has_playlist = "djmdSongPlaylist" in existing_tables and "djmdPlaylist" in existing_tables
+            need_sql_tag_sort = (sort_by == "tags" and has_my_tag)
+            need_sql_playlist_sort = (sort_by in ("playlists", "playlist") and has_playlist)
 
+            tag_del = smt_del = tag_seq = ""
             if has_my_tag:
                 tag_cols = {
                     r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdMyTag);").fetchall()
@@ -173,21 +223,25 @@ def search_tracks(
                     else ""
                 )
                 tag_seq = "t.Seq ASC, " if "Seq" in tag_cols else ""
-                tag_expr = f"""(
-                    SELECT GROUP_CONCAT(Name, '|||')
-                    FROM (
-                        SELECT DISTINCT t.Name
-                        FROM djmdSongMyTag smt
-                        JOIN djmdMyTag t ON smt.MyTagID = t.ID
-                        WHERE smt.ContentID = c.ID
-                          {smt_del}
-                          {tag_del}
-                        ORDER BY {tag_seq}lower(t.Name) ASC
-                    )
-                ) AS TagNames"""
+                if need_sql_tag_sort:
+                    tag_expr = f"""(
+                        SELECT GROUP_CONCAT(Name, '|||')
+                        FROM (
+                            SELECT DISTINCT t.Name
+                            FROM djmdSongMyTag smt
+                            JOIN djmdMyTag t ON smt.MyTagID = t.ID
+                            WHERE smt.ContentID = c.ID
+                              {smt_del}
+                              {tag_del}
+                            ORDER BY {tag_seq}lower(t.Name) ASC
+                        )
+                    ) AS TagNames"""
+                else:
+                    tag_expr = "NULL AS TagNames"
             else:
                 tag_expr = "NULL AS TagNames"
 
+            p_del = sp_del = p_attr = sys_pl_filter = ""
             if has_playlist:
                 p_cols = {
                     r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdPlaylist);").fetchall()
@@ -211,20 +265,23 @@ def search_tracks(
                     else ""
                 )
                 sys_pl_filter = build_exclude_system_playlists_clause(table_alias="p")
-                playlist_expr = f"""(
-                    SELECT GROUP_CONCAT(Name, '|||')
-                    FROM (
-                        SELECT DISTINCT p.Name
-                        FROM djmdSongPlaylist sp
-                        JOIN djmdPlaylist p ON sp.PlaylistID = p.ID
-                        WHERE sp.ContentID = c.ID
-                          {p_attr}
-                          {p_del}
-                          {sp_del}
-                          {sys_pl_filter}
-                        ORDER BY lower(p.Name) ASC
-                    )
-                ) AS PlaylistNames"""
+                if need_sql_playlist_sort:
+                    playlist_expr = f"""(
+                        SELECT GROUP_CONCAT(Name, '|||')
+                        FROM (
+                            SELECT DISTINCT p.Name
+                            FROM djmdSongPlaylist sp
+                            JOIN djmdPlaylist p ON sp.PlaylistID = p.ID
+                            WHERE sp.ContentID = c.ID
+                              {p_attr}
+                              {p_del}
+                              {sp_del}
+                              {sys_pl_filter}
+                            ORDER BY lower(p.Name) ASC
+                        )
+                    ) AS PlaylistNames"""
+                else:
+                    playlist_expr = "NULL AS PlaylistNames"
             else:
                 playlist_expr = "NULL AS PlaylistNames"
 
@@ -671,8 +728,44 @@ def search_tracks(
 
             rows = conn.execute(text(sql), params).mappings().fetchall()
 
+            tags_by_cid: Optional[Dict[str, List[str]]] = None
+            playlists_by_cid: Optional[Dict[str, List[str]]] = None
+            if rows:
+                matched_ids = [str(r["ID"]) for r in rows if r.get("ID") is not None]
+                if has_my_tag and not need_sql_tag_sort:
+                    tags_by_cid = _batch_fetch_track_names_map(
+                        conn=conn,
+                        content_ids=matched_ids,
+                        id_col="smt.ContentID",
+                        base_sql=(
+                            "SELECT smt.ContentID, t.Name "
+                            "FROM djmdSongMyTag smt "
+                            "JOIN djmdMyTag t ON smt.MyTagID = t.ID "
+                            f"WHERE 1=1 {smt_del} {tag_del}"
+                        ),
+                        order_by_sql=f"{tag_seq}lower(t.Name) ASC",
+                    )
+                if has_playlist and not need_sql_playlist_sort:
+                    playlists_by_cid = _batch_fetch_track_names_map(
+                        conn=conn,
+                        content_ids=matched_ids,
+                        id_col="sp.ContentID",
+                        base_sql=(
+                            "SELECT sp.ContentID, p.Name "
+                            "FROM djmdSongPlaylist sp "
+                            "JOIN djmdPlaylist p ON sp.PlaylistID = p.ID "
+                            f"WHERE 1=1 {p_attr} {p_del} {sp_del} {sys_pl_filter}"
+                        ),
+                        order_by_sql="lower(p.Name) ASC",
+                    )
+
             for r in rows:
-                records.append(build_track_record(r, extra={"table": "djmdContent"}))
+                rec = build_track_record(r, extra={"table": "djmdContent"})
+                if tags_by_cid is not None:
+                    rec["tags"] = tags_by_cid.get(rec["id"], [])
+                if playlists_by_cid is not None:
+                    rec["playlists"] = playlists_by_cid.get(rec["id"], [])
+                records.append(rec)
 
         else:
             # Fallback for generic content table
