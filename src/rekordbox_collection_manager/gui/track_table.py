@@ -1683,9 +1683,10 @@ class TracksTableWidget(QTableView):
         self._init_table_structure()
 
     def set_engine(self, engine: Any) -> None:
-        """Assign active database engine and preload available tags and playlists."""
+        """Assign active database engine (tag/playlist options load lazily or via set_available_*)."""
         self.engine = engine
-        self._refresh_available_caches()
+        self.cached_available_playlists = []
+        self.cached_available_tags = []
 
     def _refresh_available_caches(self) -> None:
         """Fetch and cache user playlists and tags from Rekordbox database."""

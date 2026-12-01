@@ -720,6 +720,65 @@ class TestEditPlayCount(unittest.TestCase):
         self.assertEqual(null_folder_tracks[0]["id"], "1")
 
 
+    def test_search_tracks_batch_tags_and_playlists_hydration(self):
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE djmdMyTag (ID TEXT PRIMARY KEY, Name TEXT, Seq INTEGER, rb_local_deleted INTEGER DEFAULT 0);")
+            conn.exec_driver_sql("CREATE TABLE djmdSongMyTag (ID TEXT PRIMARY KEY, MyTagID TEXT, ContentID TEXT, rb_local_deleted INTEGER DEFAULT 0);")
+            conn.exec_driver_sql("CREATE TABLE djmdPlaylist (ID TEXT PRIMARY KEY, Name TEXT, Attribute INTEGER DEFAULT 0, rb_local_deleted INTEGER DEFAULT 0);")
+            conn.exec_driver_sql("CREATE TABLE djmdSongPlaylist (ID TEXT PRIMARY KEY, PlaylistID TEXT, ContentID TEXT, rb_local_deleted INTEGER DEFAULT 0);")
+            conn.exec_driver_sql("""
+                INSERT INTO djmdMyTag (ID, Name, Seq, rb_local_deleted) VALUES
+                    ('t1', 'Zebra', 1, 0),
+                    ('t2', 'Alpha', 2, 0),
+                    ('t_del', 'DeletedTag', 0, 1);
+            """)
+            conn.exec_driver_sql("""
+                INSERT INTO djmdSongMyTag (ID, MyTagID, ContentID, rb_local_deleted) VALUES
+                    ('st1', 't2', '1', 0),
+                    ('st2', 't1', '1', 0),
+                    ('st3', 't_del', '1', 0),
+                    ('st4', 't2', '2', 0);
+            """)
+            conn.exec_driver_sql("""
+                INSERT INTO djmdPlaylist (ID, Name, Attribute, rb_local_deleted) VALUES
+                    ('p1', 'Beta Club', 0, 0),
+                    ('p2', 'Alpha Warmup', 0, 0),
+                    ('p_folder', 'Folder', 1, 0),
+                    ('p_sys', 'CUE Analysis Playlist', 0, 0);
+            """)
+            conn.exec_driver_sql("""
+                INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, rb_local_deleted) VALUES
+                    ('sp1', 'p1', '1', 0),
+                    ('sp2', 'p2', '1', 0),
+                    ('sp3', 'p_folder', '1', 0),
+                    ('sp4', 'p_sys', '1', 0);
+            """)
+
+        # Default title sort uses batch hydration (<= 900 path)
+        res = {r["id"]: r for r in search_tracks(self.engine, "", limit=50)}
+        self.assertEqual(res["1"]["tags"], ["Zebra", "Alpha"])  # Ordered by Seq ASC
+        self.assertEqual(res["1"]["playlists"], ["Alpha Warmup", "Beta Club"])  # Excludes folder/system, sorted alphabetically
+        self.assertEqual(res["2"]["tags"], ["Alpha"])
+        self.assertEqual(res["2"]["playlists"], [])
+
+        # Sorting by tags / playlists still works
+        by_tags = search_tracks(self.engine, "", limit=50, sort_by="tags", sort_order="desc")
+        self.assertEqual(by_tags[0]["id"], "1")
+        by_pl = search_tracks(self.engine, "", limit=50, sort_by="playlists", sort_order="desc")
+        self.assertEqual(by_pl[0]["id"], "1")
+
+        # > 900 matched tracks exercises the full-scan batch hydration path
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO djmdContent (ID, Title, rb_local_deleted) VALUES "
+                + ", ".join(f"('bulk_{i}', 'Bulk {i}', 0)" for i in range(950))
+            )
+            conn.exec_driver_sql("INSERT INTO djmdSongMyTag (ID, MyTagID, ContentID, rb_local_deleted) VALUES ('st_bulk', 't1', 'bulk_900', 0);")
+        bulk_res = {r["id"]: r for r in search_tracks(self.engine, "", limit=1500)}
+        self.assertGreater(len(bulk_res), 900)
+        self.assertEqual(bulk_res["1"]["tags"], ["Zebra", "Alpha"])
+        self.assertEqual(bulk_res["bulk_900"]["tags"], ["Zebra"])
+
     def test_main_running_check(self):
         with patch("rekordbox_collection_manager.edit_play_count.ensure_rekordbox_not_running") as mock_check, \
              patch("rekordbox_collection_manager.edit_play_count.resolve_db_path", return_value="dummy.db"), \

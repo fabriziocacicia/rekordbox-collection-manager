@@ -78,6 +78,111 @@ class TestViewRefresh(unittest.TestCase):
             win.tracks_view.refresh.assert_called_once_with(preserve_scroll=True)
             self.assertNotIn(0, win._dirty_views)
 
+    @patch("rekordbox_collection_manager.gui.main_window.is_turso_configured", return_value=False)
+    @patch("rekordbox_collection_manager.gui.main_window.is_rekordbox_running", return_value=False)
+    def test_main_window_lazy_loads_hidden_views_on_first_visit(self, mock_rb, mock_turso):
+        with patch.object(MainWindow, "load_database"):
+            win = MainWindow()
+            win.tracks_view.set_engine = MagicMock()
+            win.playlists_view.set_engine = MagicMock()
+            win.playlists_view.refresh = MagicMock()
+            win.tags_view.set_engine = MagicMock()
+            win.tags_view.refresh = MagicMock()
+            win.history_view.set_data = MagicMock()
+            win.play_count_view.set_engine = MagicMock()
+            win.analytics_view.set_engine = MagicMock()
+            win.stores_view.set_engine = MagicMock()
+
+            win._on_db_loaded(self.engine, "fake.db", [], 10, "djmdHistory")
+
+            # Only active tab (0: Tracks) is initialized at load time
+            win.tracks_view.set_engine.assert_called_once_with(self.engine, total_tracks=10, db_path="fake.db")
+            win.playlists_view.set_engine.assert_not_called()
+            win.tags_view.set_engine.assert_not_called()
+            win.history_view.set_data.assert_not_called()
+            win.play_count_view.set_engine.assert_not_called()
+            win.analytics_view.set_engine.assert_not_called()
+            win.stores_view.set_engine.assert_not_called()
+
+            # First visit to Playlists (1) runs set_engine once without redundant refresh
+            win._on_nav_clicked(1)
+            win.playlists_view.set_engine.assert_called_once_with(self.engine, db_path="fake.db")
+            win.playlists_view.refresh.assert_not_called()
+
+            # Second visit to Playlists refreshes normally
+            win._on_nav_clicked(1)
+            win.playlists_view.refresh.assert_called_once_with(force_reload_tracks=True)
+
+            # First visit to History (3) initializes history records
+            win._on_nav_clicked(3)
+            win.history_view.set_data.assert_called_once_with(self.engine, [], db_path="fake.db")
+
+    def test_playlists_view_deferred_deep_link_resolves_when_tree_loads(self):
+        from rekordbox_collection_manager.gui.playlists_view import PlaylistsView
+
+        view = PlaylistsView()
+        view.engine = self.engine
+        view.load_playlist = MagicMock()
+
+        # Simulate fast-finished worker where QThread.isRunning() is already False before _on_tree_loaded runs
+        mock_worker = MagicMock()
+        mock_worker.isRunning.return_value = False
+        view.active_loader_worker = mock_worker
+        view._is_loading_tree = True
+
+        self.assertTrue(view.open_playlist_by_id_or_name("Peak Time", force_reload=True))
+        self.assertEqual(view._pending_open_target, ("Peak Time", True))
+
+        # Simulate post-emit teardown where QThread.isRunning() is still True inside _on_tree_loaded
+        mock_worker.isRunning.return_value = True
+        tree_data = [
+            {"id": "p1", "name": "Warmup", "attribute": 0, "track_count": 3, "children": []},
+            {"id": "p2", "name": "Peak Time", "attribute": 0, "track_count": 5, "children": []},
+        ]
+        view._on_tree_loaded(tree_data)
+
+        self.assertFalse(view._is_loading_tree)
+        self.assertIsNone(view._pending_open_target)
+        view.load_playlist.assert_called_once()
+        self.assertEqual(view.load_playlist.call_args.args[0]["id"], "p2")
+        self.assertTrue(view.load_playlist.call_args.kwargs["force_reload"])
+
+    def test_tags_view_deferred_deep_link_resolves_when_tree_loads(self):
+        from rekordbox_collection_manager.gui.tags_view import TagsView
+
+        view = TagsView()
+        view.engine = self.engine
+        view.load_tag = MagicMock()
+
+        mock_worker = MagicMock()
+        mock_worker.isRunning.return_value = False
+        view.active_loader_worker = mock_worker
+        view._is_loading_tree = True
+
+        self.assertTrue(view.open_tag_by_id_or_name("Techno", force_reload=True))
+        self.assertEqual(view._pending_open_target, ("Techno", True))
+
+        # Simulate post-emit teardown where QThread.isRunning() is still True inside _on_tree_loaded
+        mock_worker.isRunning.return_value = True
+        tree_data = [
+            {
+                "id": "cat1",
+                "name": "Genre",
+                "attribute": 1,
+                "children": [
+                    {"id": "t1", "name": "House", "attribute": 0, "track_count": 4, "children": []},
+                    {"id": "t2", "name": "Techno", "attribute": 0, "track_count": 8, "children": []},
+                ],
+            }
+        ]
+        view._on_tree_loaded(tree_data)
+
+        self.assertFalse(view._is_loading_tree)
+        self.assertIsNone(view._pending_open_target)
+        view.load_tag.assert_called_once()
+        self.assertEqual(view.load_tag.call_args.args[0]["id"], "t2")
+        self.assertTrue(view.load_tag.call_args.kwargs["force_reload"])
+
     def test_track_detail_view_has_staged_changes(self):
         from rekordbox_collection_manager.gui.track_detail_view import TrackDetailView
 

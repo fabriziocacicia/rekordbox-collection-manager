@@ -59,6 +59,7 @@ from rekordbox_collection_manager.gui.workers import (
     BackupWorker,
     DatabaseLoaderWorker,
     SyncWorker,
+    UnboundPlaylistReconcileWorker,
     stop_worker,
     wait_for_retired_workers,
 )
@@ -145,9 +146,12 @@ class MainWindow(QMainWindow):
         self._db_loader: Optional[DatabaseLoaderWorker] = None
         self._backup_worker: Optional[BackupWorker] = None
         self._sync_worker: Optional[SyncWorker] = None
+        self._reconcile_worker: Optional[UnboundPlaylistReconcileWorker] = None
         self._sync_pending: bool = False
         self._initial_sync_done: bool = False
+        self._skip_next_reconcile: bool = False
         self._dirty_views: Set[int] = set()
+        self._uninitialized_views: Set[int] = set()
 
         self.nav_items = [
             {
@@ -452,6 +456,30 @@ class MainWindow(QMainWindow):
         # 4. Native Application Menu Bar
         self._setup_menu_bar()
 
+    def _ensure_view_loaded(self, page_id: int) -> bool:
+        """Lazily initialize a view with the active DB engine on first visit."""
+        if self.engine is None or page_id not in self._uninitialized_views:
+            return False
+        self._uninitialized_views.discard(page_id)
+        self._dirty_views.discard(page_id)
+        if page_id == 0:
+            self.tracks_view.set_engine(self.engine, total_tracks=self.total_tracks, db_path=self.db_path)
+        elif page_id == 1:
+            self.playlists_view.set_engine(self.engine, db_path=self.db_path)
+        elif page_id == 2:
+            self.tags_view.set_engine(self.engine, db_path=self.db_path)
+        elif page_id == 3:
+            self.history_view.set_data(self.engine, self.history_records, db_path=self.db_path)
+        elif page_id == 4:
+            self.play_count_view.set_engine(self.engine, db_path=self.db_path)
+        elif page_id == 5:
+            self.replace_file_view.set_engine(self.engine, db_path=self.db_path)
+        elif page_id == 6:
+            self.analytics_view.set_engine(self.engine, db_path=self.db_path)
+        elif page_id == 7:
+            self.stores_view.set_engine(self.engine, db_path=self.db_path)
+        return True
+
     def _on_nav_clicked(self, page_id: int) -> None:
         curr = self.stacked_widget.currentIndex()
         if page_id != curr:
@@ -462,7 +490,9 @@ class MainWindow(QMainWindow):
                         self.nav_buttons[curr].setChecked(True)
                     return
 
-        if page_id == curr:
+        just_loaded = self._ensure_view_loaded(page_id)
+
+        if page_id == curr and not just_loaded:
             if page_id == 0 and hasattr(self.tracks_view, "reset_to_list"):
                 self.tracks_view.reset_to_list()
                 if hasattr(self.tracks_view, "refresh"):
@@ -485,17 +515,19 @@ class MainWindow(QMainWindow):
             if page_id in self._dirty_views:
                 self.tracks_view.refresh(preserve_scroll=True)
                 self._dirty_views.discard(0)
-            elif self.tracks_view.stack.currentIndex() == 1 and hasattr(self.tracks_view.detail_view, "reload_track"):
+            elif not just_loaded and self.tracks_view.stack.currentIndex() == 1 and hasattr(self.tracks_view.detail_view, "reload_track"):
                 if not self.tracks_view.detail_view.has_staged_changes():
                     self.tracks_view.detail_view.reload_track()
         elif page_id == 1 and hasattr(self, "playlists_view"):
-            self.playlists_view.refresh(force_reload_tracks=True)
-            self._dirty_views.discard(1)
+            if not just_loaded:
+                self.playlists_view.refresh(force_reload_tracks=True)
+                self._dirty_views.discard(1)
             if is_turso_configured() and not is_rekordbox_running():
                 self.trigger_sync(background=True, create_backup=False)
         elif page_id == 2 and hasattr(self, "tags_view"):
-            self.tags_view.refresh(force_reload_tracks=True)
-            self._dirty_views.discard(2)
+            if not just_loaded:
+                self.tags_view.refresh(force_reload_tracks=True)
+                self._dirty_views.discard(2)
         elif page_id == 4 and hasattr(self, "play_count_view"):
             if page_id in self._dirty_views:
                 self.play_count_view.refresh(preserve_scroll=True)
@@ -519,6 +551,7 @@ class MainWindow(QMainWindow):
             if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
                 if not curr_widget.confirm_unsaved_changes():
                     return
+        self._ensure_view_loaded(3)
         if self.nav_buttons and len(self.nav_buttons) > 3:
             self.nav_buttons[3].setChecked(True)
         self.stacked_widget.setCurrentIndex(3)
@@ -532,6 +565,7 @@ class MainWindow(QMainWindow):
             if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
                 if not curr_widget.confirm_unsaved_changes():
                     return
+        self._ensure_view_loaded(1)
         if self.nav_buttons and len(self.nav_buttons) > 1:
             self.nav_buttons[1].setChecked(True)
         self.stacked_widget.setCurrentIndex(1)
@@ -546,6 +580,7 @@ class MainWindow(QMainWindow):
             if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
                 if not curr_widget.confirm_unsaved_changes():
                     return
+        self._ensure_view_loaded(2)
         if self.nav_buttons and len(self.nav_buttons) > 2:
             self.nav_buttons[2].setChecked(True)
         self.stacked_widget.setCurrentIndex(2)
@@ -560,6 +595,7 @@ class MainWindow(QMainWindow):
             if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
                 if not curr_widget.confirm_unsaved_changes():
                     return
+        self._ensure_view_loaded(5)
         if self.nav_buttons and len(self.nav_buttons) > 5:
             self.nav_buttons[5].setChecked(True)
         self.stacked_widget.setCurrentIndex(5)
@@ -573,6 +609,7 @@ class MainWindow(QMainWindow):
             if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
                 if not curr_widget.confirm_unsaved_changes():
                     return
+        self._ensure_view_loaded(0)
         if self.nav_buttons and len(self.nav_buttons) > 0:
             self.nav_buttons[0].setChecked(True)
         self.stacked_widget.setCurrentIndex(0)
@@ -732,15 +769,10 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-        # Populate Views
-        self.history_view.set_data(engine, history_records, db_path=path)
-        self.tracks_view.set_engine(engine, total_tracks=total_tracks, db_path=path)
-        self.playlists_view.set_engine(engine, db_path=path)
-        self.tags_view.set_engine(engine, db_path=path)
-        self.play_count_view.set_engine(engine, db_path=path)
-        self.replace_file_view.set_engine(engine, db_path=path)
-        self.analytics_view.set_engine(engine, db_path=path)
-        self.stores_view.set_engine(engine, db_path=path)
+        # Populate only the currently visible view immediately; defer hidden tabs until first visit
+        self._dirty_views.clear()
+        self._uninitialized_views = {0, 1, 2, 3, 4, 5, 6, 7}
+        self._ensure_view_loaded(self.stacked_widget.currentIndex())
 
         active_hist = sum(1 for r in history_records if not r.get("is_deleted"))
         del_hist = sum(1 for r in history_records if r.get("is_deleted"))
@@ -760,10 +792,10 @@ class MainWindow(QMainWindow):
             5000,
         )
 
-        # Trigger cloud sync on opening our custom manager
-        self._dirty_views.clear()
+        # Trigger cloud sync on opening our custom manager (DB loader already reconciled unbound playlist)
         if not self._initial_sync_done:
             self._initial_sync_done = True
+            self._skip_next_reconcile = True
             self.trigger_sync(background=True, create_backup=True)
 
     def _on_db_error(self, err_msg: str) -> None:
@@ -920,8 +952,13 @@ class MainWindow(QMainWindow):
         all_data_views = {0, 1, 2, 4, 6, 7}  # 0: Tracks, 1: Playlists, 2: Tags, 4: Play Counts, 6: Analytics, 7: Stores
         self._dirty_views.update(all_data_views - {curr_page})
 
-        # Eagerly pre-refresh tracks view in background if it has no unsaved edits
-        if curr_page != 0 and hasattr(self, "tracks_view") and hasattr(self.tracks_view, "refresh"):
+        # Eagerly pre-refresh tracks view in background if already initialized and has no unsaved edits
+        if (
+            curr_page != 0
+            and 0 not in self._uninitialized_views
+            and hasattr(self, "tracks_view")
+            and hasattr(self.tracks_view, "refresh")
+        ):
             if not self.tracks_view.table.has_staged_changes():
                 self.tracks_view.refresh(preserve_scroll=True)
                 self._dirty_views.discard(0)
@@ -935,18 +972,43 @@ class MainWindow(QMainWindow):
         force: bool = False,
     ) -> None:
         """Trigger a Turso cloud sync cycle using the unified sync engine."""
-        # Always reconcile πagged-Unbound on sync trigger if Rekordbox is closed
-        if not is_rekordbox_running() and self.engine:
-            try:
-                from rekordbox_collection_manager.unbound_playlist import reconcile_unbound_playlist
-                reconcile_unbound_playlist(engine=self.engine, force=force, create_backup=False)
-            except Exception:
-                pass
+        skip_reconcile = self._skip_next_reconcile
+        self._skip_next_reconcile = False
+        rb_running = is_rekordbox_running()
 
-        if not is_turso_configured():
+        turso_configured = is_turso_configured()
+
+        # Reconcile πagged-Unbound on sync trigger if Rekordbox is closed.
+        # When Turso is configured and running in background, SyncWorker already reconciles.
+        if not skip_reconcile and not rb_running and self.engine:
+            if background:
+                if not turso_configured:
+                    if self._reconcile_worker and self._reconcile_worker.isRunning():
+                        stop_worker(self._reconcile_worker, wait_ms=50)
+                    rec_worker = UnboundPlaylistReconcileWorker(
+                        engine=self.engine,
+                        force=force,
+                        create_backup=False,
+                        parent=None,
+                    )
+                    self._reconcile_worker = rec_worker
+                    rec_worker.finished.connect(
+                        lambda: setattr(self, "_reconcile_worker", None)
+                        if self._reconcile_worker is rec_worker
+                        else None
+                    )
+                    rec_worker.start()
+            else:
+                try:
+                    from rekordbox_collection_manager.unbound_playlist import reconcile_unbound_playlist
+                    reconcile_unbound_playlist(engine=self.engine, force=force, create_backup=False)
+                except Exception:
+                    pass
+
+        if not turso_configured:
             return
 
-        if is_rekordbox_running():
+        if rb_running:
             self.status_bar.showMessage("☁️ Cloud sync deferred: Rekordbox is currently running.", 5000)
             return
 
@@ -1087,6 +1149,9 @@ class MainWindow(QMainWindow):
         if self._sync_worker:
             stop_worker(self._sync_worker, wait_ms=50)
             self._sync_worker = None
+        if self._reconcile_worker:
+            stop_worker(self._reconcile_worker, wait_ms=50)
+            self._reconcile_worker = None
 
         # Auto-reconcile πagged-Unbound on close if Rekordbox is not running
         try:

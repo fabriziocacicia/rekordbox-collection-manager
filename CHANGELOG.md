@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **gui**: Optimize desktop application startup by lazy-loading hidden tabs on first navigation, batching tag/playlist hydration in `search_tracks`, sharing SQLCipher connections in startup/filter workers, and eliminating redundant synchronous main-thread queries on load (#34)
+
 ## [0.24.0] - 2026-11-25
 
 ### Added
