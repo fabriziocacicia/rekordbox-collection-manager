@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **deps**: Upgrade `pyrekordbox` dependency to `>=0.5.0` and migrate removed `pyrekordbox.db6` imports to `pyrekordbox.masterdb` / `pyrekordbox.utils` (#37)
+
 ## [0.24.1] - 2026-12-01
 
 ### Changed

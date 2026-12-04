@@ -8,9 +8,6 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import questionary
-from pyrekordbox.config import get_config
-from pyrekordbox.db6.database import BLOB
-from pyrekordbox.utils import deobfuscate
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 from sqlcipher3 import dbapi2 as sqlcipher_driver

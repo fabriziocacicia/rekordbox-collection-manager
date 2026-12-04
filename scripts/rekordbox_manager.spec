@@ -41,8 +41,8 @@ hidden_imports = [
     # Pyrekordbox dynamic modules
     "pyrekordbox",
     "pyrekordbox.config",
-    "pyrekordbox.db6",
-    "pyrekordbox.db6.database",
+    "pyrekordbox.masterdb",
+    "pyrekordbox.masterdb.database",
     "pyrekordbox.utils",
     # Mutagen audio metadata formats
     "mutagen",
