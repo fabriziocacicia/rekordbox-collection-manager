@@ -7,10 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- **tracks**: Support `MP4`, `ALAC`, and `VIDEO` `FileType` mappings aligned with `pyrekordbox` 0.5.0 (#37)
-
 ### Changed
 
 - **deps**: Upgrade `pyrekordbox` dependency to `>=0.5.0` and migrate removed `pyrekordbox.db6` imports to `pyrekordbox.masterdb` / `pyrekordbox.utils` (#37)
