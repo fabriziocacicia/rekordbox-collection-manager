@@ -975,24 +975,31 @@ def build_exclude_system_playlists_clause(table_alias: Optional[str] = "p") -> s
     return f"AND (lower({prefix}Name) NOT IN ({names_in}) OR {prefix}Name IS NULL) AND (CAST({prefix}ID AS TEXT) NOT IN ({ids_in}) OR {prefix}ID IS NULL)"
 
 
-# Rekordbox FileType mappings
+# Rekordbox FileType mappings (aligned with pyrekordbox.masterdb.models.FileType)
+# Source: https://github.com/dylanljones/pyrekordbox/blob/v0.5.0/pyrekordbox/masterdb/models.py#L177-L192
 EXTENSION_TO_FILE_TYPE: Dict[str, int] = {
     "MP3": 1,
+    "MP4": 3,
     "M4A": 4,
     "AAC": 4,
     "FLAC": 5,
+    "ALAC": 6,
     "WAV": 11,
     "WAVE": 11,
     "AIF": 12,
     "AIFF": 12,
+    "VIDEO": 16,
 }
 
 FILE_TYPE_TO_NAME: Dict[int, str] = {
     1: "MP3",
+    3: "MP4",
     4: "M4A",
     5: "FLAC",
+    6: "ALAC",
     11: "WAV",
     12: "AIFF",
+    16: "VIDEO",
     25: "Spotify",
     26: "Apple Music",
 }

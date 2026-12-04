@@ -788,6 +788,30 @@ class TestUtils(unittest.TestCase):
         self.assertIn("lower(Name) NOT IN ('cue analysis playlist')", clause_none)
         self.assertIn("CAST(ID AS TEXT) NOT IN ('200000')", clause_none)
 
+    def test_resolve_file_type_pyrekordbox_0_5_codes(self):
+        from rekordbox_collection_manager.utils import (
+            EXTENSION_TO_FILE_TYPE,
+            FILE_TYPE_TO_NAME,
+            resolve_file_type,
+        )
+
+        # New FileType codes added in pyrekordbox 0.5.0
+        self.assertEqual(FILE_TYPE_TO_NAME[3], "MP4")
+        self.assertEqual(FILE_TYPE_TO_NAME[6], "ALAC")
+        self.assertEqual(FILE_TYPE_TO_NAME[16], "VIDEO")
+
+        self.assertEqual(resolve_file_type(3), "MP4")
+        self.assertEqual(resolve_file_type(6), "ALAC")
+        self.assertEqual(resolve_file_type(16), "VIDEO")
+
+        # FileType=0 (INVALID / COALESCE default) must still fall back to filename/extension
+        self.assertEqual(resolve_file_type(0, filename="track.aiff"), "AIFF")
+        self.assertEqual(resolve_file_type(0), "—")
+
+        self.assertEqual(EXTENSION_TO_FILE_TYPE["MP4"], 3)
+        self.assertEqual(EXTENSION_TO_FILE_TYPE["ALAC"], 6)
+        self.assertEqual(EXTENSION_TO_FILE_TYPE["VIDEO"], 16)
+
 
 if __name__ == "__main__":
     unittest.main()
