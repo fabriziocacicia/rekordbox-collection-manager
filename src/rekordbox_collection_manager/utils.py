@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
 
 import questionary
-from pyrekordbox.db6.database import get_rekordbox_pid
+from pyrekordbox.utils import get_rekordbox_pid
 from sqlalchemy.engine import Engine
 
 logger = logging.getLogger(__name__)
@@ -164,7 +164,7 @@ def open_database(db_path: str):
     Tries Device Library Plus key, Master.db key, and plaintext.
     Returns (engine, table_format) where table_format is 'djmdHistory', 'history', or 'unknown'.
     """
-    from pyrekordbox.db6.database import BLOB
+    from pyrekordbox.masterdb.database import BLOB
     from pyrekordbox.utils import deobfuscate
     from sqlalchemy import create_engine
     from sqlalchemy.pool import NullPool
