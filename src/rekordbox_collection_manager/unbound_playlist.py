@@ -11,6 +11,7 @@ or network dependencies.
 
 import logging
 import os
+import random
 import uuid
 from typing import Any, Dict, Optional, Set, Tuple
 from sqlalchemy import text
@@ -101,6 +102,11 @@ def ensure_unbound_playlist_exists(conn: Connection) -> str:
             if "updated_at" in pl_cols:
                 update_fields.append("updated_at = :now")
                 params["now"] = now_utc
+            if "UUID" in pl_cols:
+                update_fields.append("UUID = COALESCE(UUID, :uuid)")
+                params["uuid"] = str(uuid.uuid4())
+            if "rb_data_status" in pl_cols:
+                update_fields.append("rb_data_status = 0")
             if "rb_local_synced" in pl_cols:
                 update_fields.append("rb_local_synced = 1")
             if "rb_local_data_status" in pl_cols:
@@ -111,8 +117,17 @@ def ensure_unbound_playlist_exists(conn: Connection) -> str:
             logger.info("Reactivated soft-deleted %s playlist (ID: %s)", UNBOUND_PLAYLIST_NAME, pl_id)
         return pl_id
 
-    # Create new playlist
-    new_id = str(uuid.uuid4())
+    # Create new playlist with a positive 32-bit numeric ID (matches Rekordbox djmdPlaylist.ID contract)
+    while True:
+        candidate_id = str(random.randint(100_000_000, 2_147_483_647))
+        exists_id = conn.execute(
+            text("SELECT 1 FROM djmdPlaylist WHERE ID = :cid LIMIT 1;"),
+            {"cid": candidate_id},
+        ).fetchone()
+        if not exists_id:
+            new_id = candidate_id
+            break
+
     insert_cols = ["ID", "Name", "Attribute", "ParentID", "Seq"]
     insert_vals = [":id", ":name", "0", "'root'", ":seq"]
     params = {
@@ -121,6 +136,10 @@ def ensure_unbound_playlist_exists(conn: Connection) -> str:
         "seq": next_seq,
     }
 
+    if "UUID" in pl_cols:
+        insert_cols.append("UUID")
+        insert_vals.append(":uuid")
+        params["uuid"] = str(uuid.uuid4())
     if "created_at" in pl_cols:
         insert_cols.append("created_at")
         insert_vals.append(":now")
@@ -129,6 +148,9 @@ def ensure_unbound_playlist_exists(conn: Connection) -> str:
         insert_cols.append("updated_at")
         insert_vals.append(":now")
         params["now"] = now_utc
+    if "rb_data_status" in pl_cols:
+        insert_cols.append("rb_data_status")
+        insert_vals.append("0")
     if has_rb_del:
         insert_cols.append("rb_local_deleted")
         insert_vals.append("0")
@@ -396,6 +418,10 @@ def reconcile_unbound_playlist(
                         "cid": cid,
                         "tno": max_track_no,
                     }
+                    if "UUID" in sp_cols:
+                        insert_cols.append("UUID")
+                        insert_vals.append(":uuid")
+                        params_ins["uuid"] = str(uuid.uuid4())
                     if "created_at" in sp_cols:
                         insert_cols.append("created_at")
                         insert_vals.append(":now")
@@ -404,6 +430,9 @@ def reconcile_unbound_playlist(
                         insert_cols.append("updated_at")
                         insert_vals.append(":now")
                         params_ins["now"] = now_utc
+                    if "rb_data_status" in sp_cols:
+                        insert_cols.append("rb_data_status")
+                        insert_vals.append("0")
                     if has_rb_del:
                         insert_cols.append("rb_local_deleted")
                         insert_vals.append("0")

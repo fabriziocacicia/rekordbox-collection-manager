@@ -1,6 +1,7 @@
 """Unit and integration tests for the πagged-Unbound dynamic playlist reconciliation engine."""
 
 import unittest
+import uuid
 from unittest.mock import MagicMock, patch
 from sqlalchemy import create_engine, text
 
@@ -26,8 +27,10 @@ class TestUnboundPlaylistBackend(unittest.TestCase):
                     Attribute INTEGER DEFAULT 0,
                     ParentID VARCHAR(255),
                     SmartList TEXT,
+                    UUID VARCHAR(255),
                     created_at TEXT,
                     updated_at TEXT,
+                    rb_data_status INTEGER DEFAULT 0,
                     rb_local_deleted INTEGER DEFAULT 0,
                     rb_local_synced INTEGER DEFAULT 0,
                     rb_local_data_status INTEGER DEFAULT 0
@@ -39,8 +42,10 @@ class TestUnboundPlaylistBackend(unittest.TestCase):
                     PlaylistID VARCHAR(255),
                     ContentID VARCHAR(255),
                     TrackNo INTEGER,
+                    UUID VARCHAR(255),
                     created_at TEXT,
                     updated_at TEXT,
+                    rb_data_status INTEGER DEFAULT 0,
                     rb_local_deleted INTEGER DEFAULT 0,
                     rb_local_synced INTEGER DEFAULT 0,
                     rb_local_data_status INTEGER DEFAULT 0
@@ -389,6 +394,46 @@ class TestUnboundPlaylistBackend(unittest.TestCase):
             # t2 should STILL be considered unbound
             self.assertIn("t2", targets)
             self.assertEqual(targets, {"t2", "t4"})
+
+    def test_ensure_unbound_playlist_generates_uint32_numeric_id_and_uuid(self):
+        """Verify πagged-Unbound gets a positive 32-bit numeric ID, valid UUID, and rb_data_status=0."""
+        with self.engine.begin() as conn:
+            pl_id = ensure_unbound_playlist_exists(conn)
+            self.assertTrue(pl_id.isdigit(), f"Expected numeric ID, got {pl_id!r}")
+            pl_num = int(pl_id)
+            self.assertGreaterEqual(pl_num, 1)
+            self.assertLessEqual(pl_num, 2_147_483_647)
+
+            row = conn.execute(
+                text("SELECT UUID, rb_data_status FROM djmdPlaylist WHERE ID = :pid;"),
+                {"pid": pl_id},
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertIsNotNone(row[0])
+            uuid.UUID(str(row[0]))
+            self.assertEqual(row[1], 0)
+
+    @patch("rekordbox_collection_manager.unbound_playlist.create_database_backup")
+    @patch("rekordbox_collection_manager.unbound_playlist.is_rekordbox_running", return_value=False)
+    def test_reconcile_populates_uuid_and_status_on_song_playlist_rows(
+        self, mock_rb_running, mock_backup
+    ):
+        """Verify djmdSongPlaylist rows created for πagged-Unbound have UUIDv4 ID/UUID and rb_data_status=0."""
+        stats = reconcile_unbound_playlist(engine=self.engine, force=True, create_backup=False)
+        pl_id = stats["playlist_id"]
+
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT ID, PlaylistID, UUID, rb_data_status FROM djmdSongPlaylist WHERE PlaylistID = :pid;"),
+                {"pid": pl_id},
+            ).fetchall()
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                uuid.UUID(str(row[0]))
+                self.assertTrue(str(row[1]).isdigit())
+                self.assertIsNotNone(row[2])
+                uuid.UUID(str(row[2]))
+                self.assertEqual(row[3], 0)
 
 
 if __name__ == "__main__":
