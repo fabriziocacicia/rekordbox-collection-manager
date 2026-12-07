@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.2] - 2026-12-07
+
 ### Changed
 
 - **deps**: Upgrade `pyrekordbox` dependency to `>=0.5.0` and migrate removed `pyrekordbox.db6` imports to `pyrekordbox.masterdb` / `pyrekordbox.utils` (#37)
@@ -419,7 +421,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remove header sidebar toggle button and update info text font stack
 - Remove auto-extract dates feature and update tests
 
-[Unreleased]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.1...HEAD
+[Unreleased]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.2...HEAD
+[0.24.2]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.1...v0.24.2
 [0.24.1]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.22.0...v0.23.0
