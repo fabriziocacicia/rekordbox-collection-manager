@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **playlists**: Generate a 32-bit numeric `ID` and populate `UUID` / `rb_data_status` when creating `πagged-Unbound` in `djmdPlaylist` (and `UUID` / `rb_data_status` on `djmdSongPlaylist` rows) to prevent Rekordbox 7.3.0 Sync Manager stack-overflow crashes (#38)
+
 ## [0.24.2] - 2026-12-07
 
 ### Changed
