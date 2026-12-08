@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from rekordbox_collection_manager.utils import (
+    UnsupportedDatabaseError,
     format_file_size,
+    is_export_library_path,
     is_rekordbox_running,
     resolve_db_path,
 )
@@ -66,9 +68,6 @@ def list_backups(backup_dir: Optional[Union[str, Path]] = None) -> List[Dict[str
         elif (item / "master.db").is_file():
             db_path = item / "master.db"
             backup_type = "DB Snapshot"
-        elif (item / "exportLibrary.db").is_file():
-            db_path = item / "exportLibrary.db"
-            backup_type = "USB Export DB"
 
         if not db_path:
             continue
@@ -128,7 +127,8 @@ def create_database_backup(
 
     - For the default macOS Rekordbox collection, backs up the entire Pioneer
       library folder and Application Support configuration.
-    - For standalone or USB databases, backs up the database file and companion files.
+    - For standalone master.db copies outside the default Pioneer folder, backs up
+      the database file and companion files.
     """
     if not force and is_rekordbox_running():
         raise RuntimeError("Rekordbox is currently running! Please close it before creating a backup.")
@@ -217,10 +217,13 @@ def perform_restore(
         pioneer_src = b_path / "Pioneer_Library"
     elif (b_path / "master.db").is_file():
         pioneer_src = b_path
-    elif (b_path / "exportLibrary.db").is_file():
-        pioneer_src = b_path
+    elif any(is_export_library_path(child.name) for child in b_path.iterdir() if child.is_file()):
+        raise UnsupportedDatabaseError(
+            f"Backup folder '{b_path}' contains a USB export (exportLibrary.db / OneLibrary) database, "
+            "which is not supported. Only Rekordbox desktop master.db backups can be restored."
+        )
     else:
-        raise ValueError(f"No valid Rekordbox database found in backup folder: {b_path}")
+        raise ValueError(f"No valid Rekordbox master.db found in backup folder: {b_path}")
 
     dest_pioneer = Path(target_pioneer_dir).resolve() if target_pioneer_dir else DEFAULT_PIONEER_DIR
     dest_appsupport = Path(target_appsupport_dir).resolve() if target_appsupport_dir else DEFAULT_APPSUPPORT_DIR
@@ -266,9 +269,6 @@ def perform_restore(
 
     # 4. Verify restored master.db
     master_db = dest_pioneer / "master.db"
-    if not master_db.exists():
-        # Maybe it's exportLibrary.db
-        master_db = dest_pioneer / "exportLibrary.db"
 
     if not master_db.exists():
         raise RuntimeError(f"Critical error: database file missing in {dest_pioneer} after restoration.")

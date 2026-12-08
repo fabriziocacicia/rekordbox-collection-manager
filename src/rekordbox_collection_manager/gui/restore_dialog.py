@@ -50,7 +50,7 @@ from rekordbox_collection_manager.gui.theme import (
     COLOR_TEXT_SECONDARY,
     FONT_FAMILY,
 )
-from rekordbox_collection_manager.utils import is_rekordbox_running
+from rekordbox_collection_manager.utils import is_export_library_path, is_rekordbox_running
 
 logger = logging.getLogger(__name__)
 
@@ -342,16 +342,33 @@ class RestoreDialog(QDialog):
         elif (p / "master.db").is_file():
             db_path = p / "master.db"
             b_type = "DB Snapshot"
-        elif (p / "exportLibrary.db").is_file():
-            db_path = p / "exportLibrary.db"
-            b_type = "USB Export DB"
 
         if not db_path:
-            QMessageBox.warning(
-                self,
-                "Invalid Backup Folder",
-                f"The selected folder does not contain a valid Rekordbox database (master.db or exportLibrary.db):\n{dir_path}",
+            has_export = any(
+                is_export_library_path(child.name)
+                for child in p.iterdir()
+                if child.is_file()
             )
+            if not has_export and (p / "Pioneer_Library").is_dir():
+                has_export = any(
+                    is_export_library_path(child.name)
+                    for child in (p / "Pioneer_Library").iterdir()
+                    if child.is_file()
+                )
+            if has_export:
+                QMessageBox.warning(
+                    self,
+                    "Unsupported Database",
+                    "The selected folder contains a USB export (exportLibrary.db / OneLibrary) database, "
+                    "which is not supported.\n\n"
+                    f"Please select a backup folder containing Rekordbox desktop master.db:\n{dir_path}",
+                )
+            else:
+                QMessageBox.warning(
+                    self,
+                    "Invalid Backup Folder",
+                    f"The selected folder does not contain a valid Rekordbox master.db database:\n{dir_path}",
+                )
             return
 
         custom_backup = {
