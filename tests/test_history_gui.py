@@ -271,6 +271,35 @@ class TestHistoryGUI(unittest.TestCase):
         finally:
             dlg.close()
 
+    def test_history_import_dialog_failed_switch_preserves_previous_external_path(self):
+        import tempfile
+        from pathlib import Path
+        from PySide6.QtWidgets import QMessageBox
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            bad_db = Path(tmp_dir) / "renamed_onelibrary.db"
+            bad_db.write_text("CORRUPT_OR_UNSUPPORTED")
+
+            dlg = HistoryImportDialog(
+                current_engine=self.cur_engine,
+                current_db_path=":memory:",
+            )
+            try:
+                dlg.external_db_path = "/valid/master.db"
+                dlg.file_path_label.setText("valid")
+
+                with patch("rekordbox_collection_manager.gui.history_import_dialog.ExternalHistoryAnalyzeWorker"):
+                    dlg._load_external_file(str(bad_db))
+
+                with patch.object(QMessageBox, "critical") as mock_crit:
+                    dlg._on_analysis_error("Unsupported OneLibrary / exportLibrary.db schema")
+
+                mock_crit.assert_called_once()
+                self.assertEqual(dlg.external_db_path, "/valid/master.db")
+                self.assertEqual(dlg.file_path_label.text(), "valid")
+            finally:
+                dlg.close()
+
     def test_track_search_dialog(self):
         from rekordbox_collection_manager.gui.track_search_dialog import TrackSearchDialog
         from sqlalchemy import text

@@ -128,6 +128,14 @@ class TestUtils(unittest.TestCase):
         self.assertFalse(is_export_library_path(""))
         self.assertFalse(is_export_library_path(None))
 
+    def test_is_export_library_path_resolves_symlink(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target = Path(tmp_dir) / "exportLibrary.db"
+            target.write_text("USB_DB")
+            symlink = Path(tmp_dir) / "master.db"
+            symlink.symlink_to(target)
+            self.assertTrue(is_export_library_path(str(symlink)))
+
     def test_validate_master_db_path(self):
         self.assertTrue(issubclass(UnsupportedDatabaseError, ValueError))
         validate_master_db_path("/Users/dj/Library/Pioneer/rekordbox/master.db")
@@ -248,6 +256,30 @@ class TestUtils(unittest.TestCase):
             msg = str(ctx.exception)
             self.assertIn("master.db", msg)
             self.assertTrue("exportLibrary.db" in msg or "OneLibrary" in msg)
+
+    def test_open_database_nonexistent_path_raises_without_creating_file(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            missing = Path(tmp_dir) / "missing_master.db"
+            self.assertFalse(missing.exists())
+            with self.assertRaises(FileNotFoundError):
+                open_database(str(missing))
+            self.assertFalse(missing.exists())
+
+    def test_open_database_rejects_empty_plaintext_sqlite(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            empty_db = Path(tmp_dir) / "empty.db"
+            empty_db.write_bytes(b"")
+            with self.assertRaises(UnsupportedDatabaseError) as ctx:
+                open_database(str(empty_db))
+            self.assertIn("master.db", str(ctx.exception))
+
+    def test_resolve_db_path_interactive_prompt_rejects_export_library(self):
+        with patch("rekordbox_collection_manager.utils.get_default_master_db_path", return_value=None), \
+             patch("questionary.path") as mock_prompt:
+            mock_prompt.return_value.ask.return_value = "/tmp/exportLibrary.db"
+            with self.assertRaises(SystemExit) as cm:
+                resolve_db_path(allow_prompt=True)
+            self.assertEqual(cm.exception.code, 1)
 
     def test_removed_legacy_export_symbols(self):
         self.assertFalse(hasattr(utils_mod, "DEVICE_LIBRARY_PLUS_KEY"))

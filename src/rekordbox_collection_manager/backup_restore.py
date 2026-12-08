@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from rekordbox_collection_manager.utils import (
     UnsupportedDatabaseError,
@@ -26,6 +26,38 @@ DEFAULT_APPSUPPORT_DIR = Path.home() / "Library" / "Application Support" / "Pion
 def get_default_backup_dir() -> Path:
     """Return default backup directory path (~/Music/rekordbox/Backups)."""
     return Path.home() / "Music" / "rekordbox" / "Backups"
+
+
+def resolve_backup_folder(backup_folder: Union[str, Path]) -> Tuple[Path, Path, str]:
+    """Inspect a backup folder and return (pioneer_src_dir, db_path, backup_type).
+
+    Supports 'Full Library' (Pioneer_Library/master.db) and 'DB Snapshot' (master.db).
+    Raises UnsupportedDatabaseError if exportLibrary.db is found in the folder
+    (root or Pioneer_Library/), and ValueError if no valid master.db is present.
+    """
+    p = Path(backup_folder)
+    pioneer_lib = p / "Pioneer_Library"
+
+    if pioneer_lib.is_dir() and (pioneer_lib / "master.db").is_file():
+        return pioneer_lib, pioneer_lib / "master.db", "Full Library"
+    if (p / "master.db").is_file():
+        return p, p / "master.db", "DB Snapshot"
+
+    search_dirs = [p]
+    if pioneer_lib.is_dir():
+        search_dirs.append(pioneer_lib)
+    for folder in search_dirs:
+        try:
+            for child in folder.iterdir():
+                if child.is_file() and is_export_library_path(child.name):
+                    raise UnsupportedDatabaseError(
+                        f"Backup folder '{p}' contains a USB export (exportLibrary.db / OneLibrary) database, "
+                        "which is not supported. Only Rekordbox desktop master.db backups can be restored."
+                    )
+        except OSError:
+            continue
+
+    raise ValueError(f"No valid Rekordbox master.db found in backup folder: {p}")
 
 
 def list_backups(backup_dir: Optional[Union[str, Path]] = None) -> List[Dict[str, Any]]:
@@ -57,19 +89,9 @@ def list_backups(backup_dir: Optional[Union[str, Path]] = None) -> List[Dict[str
         if not item.is_dir():
             continue
 
-        # Look for master.db inside Pioneer_Library or at root of item
-        pioneer_lib = item / "Pioneer_Library"
-        db_path: Optional[Path] = None
-        backup_type = "DB Snapshot"
-
-        if pioneer_lib.is_dir() and (pioneer_lib / "master.db").is_file():
-            db_path = pioneer_lib / "master.db"
-            backup_type = "Full Library"
-        elif (item / "master.db").is_file():
-            db_path = item / "master.db"
-            backup_type = "DB Snapshot"
-
-        if not db_path:
+        try:
+            _, db_path, backup_type = resolve_backup_folder(item)
+        except (UnsupportedDatabaseError, ValueError):
             continue
 
         try:
@@ -133,7 +155,7 @@ def create_database_backup(
     if not force and is_rekordbox_running():
         raise RuntimeError("Rekordbox is currently running! Please close it before creating a backup.")
 
-    target_db = Path(resolve_db_path(db_path))
+    target_db = Path(resolve_db_path(db_path, allow_prompt=False))
     if not target_db.exists():
         raise FileNotFoundError(f"Database file not found: {target_db}")
 
@@ -213,17 +235,7 @@ def perform_restore(
         raise FileNotFoundError(f"Backup folder not found: {b_path}")
 
     # Identify Pioneer library source
-    if (b_path / "Pioneer_Library" / "master.db").is_file():
-        pioneer_src = b_path / "Pioneer_Library"
-    elif (b_path / "master.db").is_file():
-        pioneer_src = b_path
-    elif any(is_export_library_path(child.name) for child in b_path.iterdir() if child.is_file()):
-        raise UnsupportedDatabaseError(
-            f"Backup folder '{b_path}' contains a USB export (exportLibrary.db / OneLibrary) database, "
-            "which is not supported. Only Rekordbox desktop master.db backups can be restored."
-        )
-    else:
-        raise ValueError(f"No valid Rekordbox master.db found in backup folder: {b_path}")
+    pioneer_src, _, _ = resolve_backup_folder(b_path)
 
     dest_pioneer = Path(target_pioneer_dir).resolve() if target_pioneer_dir else DEFAULT_PIONEER_DIR
     dest_appsupport = Path(target_appsupport_dir).resolve() if target_appsupport_dir else DEFAULT_APPSUPPORT_DIR

@@ -1,5 +1,6 @@
 """Main Application Window for Rekordbox Collection Manager."""
 
+import html
 import logging
 import os
 import shutil
@@ -138,7 +139,7 @@ class MainWindow(QMainWindow):
         if not app_icon.isNull():
             self.setWindowIcon(app_icon)
 
-        self.db_path: Optional[str] = initial_db_path
+        self.db_path: Optional[str] = None
         self.engine: Optional[Engine] = None
         self.history_records: List[Dict[str, Any]] = []
         self.total_tracks: int = 0
@@ -211,7 +212,7 @@ class MainWindow(QMainWindow):
         self._check_rekordbox_status()
 
         # Load database
-        self.load_database(self.db_path)
+        self.load_database(initial_db_path)
 
     def _init_ui(self) -> None:
         central_widget = QWidget(self)
@@ -706,16 +707,18 @@ class MainWindow(QMainWindow):
         """Update header DB badge, tooltips, and window title for an active master.db path."""
         db_filename = os.path.basename(path)
         parent_dir = os.path.basename(os.path.dirname(path))
-        if parent_dir:
+        safe_filename = html.escape(db_filename)
+        safe_parent = html.escape(parent_dir)
+        if safe_parent:
             display_html = (
                 f'<span style="color: {COLOR_TEXT_MUTED}; font-size: 10px; font-weight: 700; letter-spacing: 0.5px;">DB</span>&nbsp;&nbsp;'
-                f'<span style="color: {COLOR_TEXT_SECONDARY}; font-size: 11px;">{parent_dir}/</span>'
-                f'<span style="color: {COLOR_TEXT_PRIMARY}; font-weight: 600; font-size: 11px;">{db_filename}</span>'
+                f'<span style="color: {COLOR_TEXT_SECONDARY}; font-size: 11px;">{safe_parent}/</span>'
+                f'<span style="color: {COLOR_TEXT_PRIMARY}; font-weight: 600; font-size: 11px;">{safe_filename}</span>'
             )
         else:
             display_html = (
                 f'<span style="color: {COLOR_TEXT_MUTED}; font-size: 10px; font-weight: 700; letter-spacing: 0.5px;">DB</span>&nbsp;&nbsp;'
-                f'<span style="color: {COLOR_TEXT_PRIMARY}; font-weight: 600; font-size: 11px;">{db_filename}</span>'
+                f'<span style="color: {COLOR_TEXT_PRIMARY}; font-weight: 600; font-size: 11px;">{safe_filename}</span>'
             )
 
         self.db_icon_label.setPixmap(get_database_pixmap(COLOR_BLUE, size=14))
@@ -790,6 +793,11 @@ class MainWindow(QMainWindow):
         history_records: List[Dict[str, Any]],
         total_tracks: int,
     ) -> None:
+        if self.engine is not None and self.engine is not engine:
+            try:
+                self.engine.dispose()
+            except Exception:
+                pass
         self.engine = engine
         self.db_path = path
         self.history_records = history_records
@@ -863,7 +871,7 @@ class MainWindow(QMainWindow):
             self,
             "Open Rekordbox master.db",
             os.path.expanduser("~"),
-            "Rekordbox Database (*.db *.edb);;All Files (*)",
+            "Rekordbox Database (*.db);;All Files (*)",
         )
         if file_path:
             self.load_database(file_path)

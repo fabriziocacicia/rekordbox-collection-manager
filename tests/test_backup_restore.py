@@ -153,6 +153,39 @@ class TestBackupRestore(unittest.TestCase):
             self.assertEqual((live_pioneer / "master.db").read_text(), "LIVE_ACTIVE_DB")
             self.assertEqual(list(backups_dir.glob("rekordbox_pre_restore_safety_*")), [])
 
+    def test_perform_restore_rejects_pioneer_library_export_library_backup(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            live_pioneer = root / "Library" / "Pioneer" / "rekordbox"
+            live_pioneer.mkdir(parents=True)
+            (live_pioneer / "master.db").write_text("LIVE_ACTIVE_DB")
+
+            backups_dir = root / "Music" / "rekordbox" / "Backups"
+            backup_folder = backups_dir / "rekordbox_mac_backup_20260903_110000"
+            (backup_folder / "Pioneer_Library").mkdir(parents=True)
+            (backup_folder / "Pioneer_Library" / "exportLibrary.db").write_text("USB_EXPORT_DB")
+
+            with patch("rekordbox_collection_manager.backup_restore.is_rekordbox_running", return_value=False):
+                with self.assertRaises(UnsupportedDatabaseError) as ctx:
+                    perform_restore(
+                        backup_path=backup_folder,
+                        target_pioneer_dir=live_pioneer,
+                        backup_root=backups_dir,
+                    )
+
+            self.assertIn("master.db", str(ctx.exception))
+            self.assertEqual((live_pioneer / "master.db").read_text(), "LIVE_ACTIVE_DB")
+            self.assertEqual(list(backups_dir.glob("rekordbox_pre_restore_safety_*")), [])
+
+    def test_create_backup_missing_db_raises_without_prompting(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            missing_db = Path(tmp_dir) / "missing_master.db"
+            with patch("rekordbox_collection_manager.backup_restore.is_rekordbox_running", return_value=False), \
+                 patch("questionary.path") as mock_prompt:
+                with self.assertRaises(FileNotFoundError):
+                    create_database_backup(db_path=str(missing_db), backup_dir=tmp_dir)
+            mock_prompt.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

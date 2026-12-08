@@ -435,6 +435,21 @@ class TestUnboundPlaylistBackend(unittest.TestCase):
                 uuid.UUID(str(row[2]))
                 self.assertEqual(row[3], 0)
 
+    @patch("rekordbox_collection_manager.unbound_playlist.open_database")
+    @patch("rekordbox_collection_manager.unbound_playlist.create_database_backup")
+    @patch("rekordbox_collection_manager.unbound_playlist.is_rekordbox_running", return_value=False)
+    def test_reconcile_rejects_export_library_fail_fast(
+        self, mock_rb_running, mock_backup, mock_open
+    ):
+        """Verify reconcile_unbound_playlist rejects exportLibrary.db before backup/open."""
+        from rekordbox_collection_manager.utils import UnsupportedDatabaseError
+
+        with self.assertRaises(UnsupportedDatabaseError):
+            reconcile_unbound_playlist(db_path="/Volumes/USB/PIONEER/exportLibrary.db")
+
+        mock_backup.assert_not_called()
+        mock_open.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

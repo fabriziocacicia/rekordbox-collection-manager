@@ -12,6 +12,7 @@ Features:
 - Safe batch merge / restore execution with automated pre-merge backup.
 """
 
+import html
 import os
 from typing import Any, Dict, List, Optional, Set
 from PySide6.QtCore import QEvent, Qt, QUrl, Signal
@@ -120,7 +121,7 @@ class DropZoneWidget(QFrame):
         self.text_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.text_label)
 
-        self.hint_label = QLabel("Supporta file database Rekordbox 6 e 7 esportati o locali")
+        self.hint_label = QLabel("Supporta file database Rekordbox 6 e 7 (master.db locali o di backup)")
         self.hint_label.setStyleSheet(f"color: {COLOR_TEXT_MUTED}; font-size: 11px; background: transparent; border: none;")
         self.hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.hint_label)
@@ -195,6 +196,7 @@ class HistoryImportDialog(QDialog):
         self.current_db_path = current_db_path
 
         self.external_db_path: Optional[str] = None
+        self._pending_external_db_path: Optional[str] = None
         self.external_engine: Optional[Engine] = None
         self.analysis_data: Optional[ExternalHistoryAnalysis] = None
         self.current_track_index: Optional[Dict[str, Any]] = None
@@ -600,9 +602,7 @@ class HistoryImportDialog(QDialog):
             QMessageBox.warning(self, "File Non Valido", f"Il percorso specificato non esiste:\n{file_path}")
             return
 
-        self.external_db_path = file_path
-        sz = format_file_size(os.path.getsize(file_path))
-        self.file_path_label.setText(f"📄 {file_path} ({sz})")
+        self._pending_external_db_path = file_path
 
         # Start analysis worker
         self.progress_bar.setVisible(True)
@@ -621,10 +621,14 @@ class HistoryImportDialog(QDialog):
         self.btn_browse.setEnabled(True)
         self.analysis_data = analysis
 
+        if self._pending_external_db_path:
+            self.external_db_path = self._pending_external_db_path
+            self._pending_external_db_path = None
+
         # Collapse drop zone to give space to table
         self.drop_zone.setVisible(False)
         if self.external_db_path:
-            fname = os.path.basename(self.external_db_path)
+            fname = html.escape(os.path.basename(self.external_db_path))
             sz = format_file_size(os.path.getsize(self.external_db_path))
             self.file_path_label.setText(
                 f"📄 <b>{fname}</b> <span style='color: {COLOR_TEXT_SECONDARY};'>({sz})</span> &nbsp;•&nbsp; "
@@ -637,6 +641,11 @@ class HistoryImportDialog(QDialog):
             )
 
         # Also open external engine for fetching tracks
+        if self.external_engine is not None:
+            try:
+                self.external_engine.dispose()
+            except Exception:
+                pass
         self.external_engine = open_database(self.external_db_path)
 
         # Build current track index once in memory
@@ -667,6 +676,7 @@ class HistoryImportDialog(QDialog):
         self._update_selected_count_label()
 
     def _on_analysis_error(self, err_msg: str) -> None:
+        self._pending_external_db_path = None
         self.progress_bar.setVisible(False)
         self.btn_browse.setEnabled(True)
         QMessageBox.critical(

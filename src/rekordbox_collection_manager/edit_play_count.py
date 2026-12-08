@@ -119,7 +119,6 @@ def search_tracks(
     engine: Engine,
     query: str = "",
     limit: Optional[int] = 50,
-    table_name: Optional[str] = None,
     sort_by: str = "title",
     sort_order: str = "asc",
     play_count_filter: Optional[str] = "all",
@@ -1318,7 +1317,6 @@ def update_track_play_count(
     engine: Engine,
     track_id: str,
     delta: int,
-    table_name: Optional[str] = None,
 ) -> Tuple[int, int]:
     """Increment or decrement play count of a track by delta.
 
@@ -1326,21 +1324,19 @@ def update_track_play_count(
     Ensures play count is never negative (minimum 0).
     Updates updated_at timestamp if column is present.
     """
-    table_name = table_name or "djmdContent"
-
     now_utc = get_rekordbox_timestamp()
 
     with engine.begin() as conn:
         cols = {
             r[1]
-            for r in conn.exec_driver_sql(f"PRAGMA table_info({table_name});").fetchall()
+            for r in conn.exec_driver_sql("PRAGMA table_info(djmdContent);").fetchall()
         }
         play_count_col = "DJPlayCount" if "DJPlayCount" in cols else "PlayCount"
 
-        select_sql = f"SELECT {play_count_col} FROM {table_name} WHERE ID = :id;"
+        select_sql = f"SELECT {play_count_col} FROM djmdContent WHERE ID = :id;"
         row = conn.execute(text(select_sql), {"id": track_id}).fetchone()
         if not row:
-            raise ValueError(f"Track ID '{track_id}' not found in {table_name}.")
+            raise ValueError(f"Track ID '{track_id}' not found in djmdContent.")
 
         raw_count = row[0]
         try:
@@ -1357,7 +1353,7 @@ def update_track_play_count(
             set_clauses.append("updated_at = :updated_at")
             params["updated_at"] = now_utc
 
-        update_sql = f"UPDATE {table_name} SET {', '.join(set_clauses)} WHERE ID = :id;"
+        update_sql = f"UPDATE djmdContent SET {', '.join(set_clauses)} WHERE ID = :id;"
         conn.execute(text(update_sql), params)
 
     return current_count, new_count
@@ -1367,29 +1363,26 @@ def set_track_play_count(
     engine: Engine,
     track_id: str,
     new_count: int,
-    table_name: Optional[str] = None,
 ) -> Tuple[int, int]:
     """Set the play count of a track to an exact value (minimum 0).
 
     Returns (old_count, new_count).
     Updates updated_at timestamp if column is present.
     """
-    table_name = table_name or "djmdContent"
-
     now_utc = get_rekordbox_timestamp()
     target_count = max(0, int(new_count))
 
     with engine.begin() as conn:
         cols = {
             r[1]
-            for r in conn.exec_driver_sql(f"PRAGMA table_info({table_name});").fetchall()
+            for r in conn.exec_driver_sql("PRAGMA table_info(djmdContent);").fetchall()
         }
         play_count_col = "DJPlayCount" if "DJPlayCount" in cols else "PlayCount"
 
-        select_sql = f"SELECT {play_count_col} FROM {table_name} WHERE ID = :id;"
+        select_sql = f"SELECT {play_count_col} FROM djmdContent WHERE ID = :id;"
         row = conn.execute(text(select_sql), {"id": track_id}).fetchone()
         if not row:
-            raise ValueError(f"Track ID '{track_id}' not found in {table_name}.")
+            raise ValueError(f"Track ID '{track_id}' not found in djmdContent.")
 
         raw_count = row[0]
         try:
@@ -1404,7 +1397,7 @@ def set_track_play_count(
             set_clauses.append("updated_at = :updated_at")
             params["updated_at"] = now_utc
 
-        update_sql = f"UPDATE {table_name} SET {', '.join(set_clauses)} WHERE ID = :id;"
+        update_sql = f"UPDATE djmdContent SET {', '.join(set_clauses)} WHERE ID = :id;"
         conn.execute(text(update_sql), params)
 
     return current_count, target_count
@@ -1413,7 +1406,6 @@ def set_track_play_count(
 def batch_update_track_play_counts(
     engine: Engine,
     updates: List[Dict[str, Any]],
-    table_name: Optional[str] = None,
 ) -> int:
     """Batch update the play counts of multiple tracks in a single atomic transaction.
 
@@ -1426,14 +1418,12 @@ def batch_update_track_play_counts(
     if not updates:
         return 0
 
-    table_name = table_name or "djmdContent"
-
     now_utc = get_rekordbox_timestamp()
 
     with engine.begin() as conn:
         cols = {
             r[1]
-            for r in conn.exec_driver_sql(f"PRAGMA table_info({table_name});").fetchall()
+            for r in conn.exec_driver_sql("PRAGMA table_info(djmdContent);").fetchall()
         }
         play_count_col = "DJPlayCount" if "DJPlayCount" in cols else "PlayCount"
         has_updated_at = "updated_at" in cols
@@ -1450,7 +1440,7 @@ def batch_update_track_play_counts(
                 set_clauses.append("updated_at = :updated_at")
                 params["updated_at"] = now_utc
 
-            update_sql = f"UPDATE {table_name} SET {', '.join(set_clauses)} WHERE ID = :id;"
+            update_sql = f"UPDATE djmdContent SET {', '.join(set_clauses)} WHERE ID = :id;"
             res = conn.execute(text(update_sql), params)
             if res.rowcount and res.rowcount > 0:
                 updated_count += res.rowcount

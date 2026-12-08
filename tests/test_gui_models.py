@@ -1688,6 +1688,26 @@ class TestMainWindowDbBadge(unittest.TestCase):
                 finally:
                     dlg.close()
 
+    def test_startup_export_library_does_not_retain_db_path(self):
+        from rekordbox_collection_manager.gui.main_window import MainWindow
+
+        with patch.object(MainWindow, "_check_rekordbox_status"), \
+             patch.object(QMessageBox, "warning") as mock_warn:
+            win = MainWindow(initial_db_path="/Volumes/USB/PIONEER/rekordbox/exportLibrary.db")
+            try:
+                mock_warn.assert_called_once()
+                self.assertIsNone(win.db_path)
+                self.assertIsNone(win.engine)
+            finally:
+                win.safety_timer.stop()
+                win.close()
+
+    def test_apply_db_badge_escapes_html_special_chars(self):
+        self.window._apply_db_badge("/tmp/DJ <2026> & Sets/master.db")
+        label_html = self.window.db_label.text()
+        self.assertIn("DJ &lt;2026&gt; &amp; Sets/", label_html)
+        self.assertNotIn("<2026>", label_html)
+
     def test_database_pixmap_and_icon_generators(self):
         from rekordbox_collection_manager.gui.assets import get_database_icon, get_database_pixmap
 

@@ -120,10 +120,15 @@ class UnsupportedDatabaseError(ValueError):
 
 
 def is_export_library_path(db_path: Optional[str]) -> bool:
-    """Return True if db_path points to a Rekordbox USB exportLibrary.db file (case-insensitive)."""
+    """Return True if db_path (or its symlink target) points to a Rekordbox exportLibrary.db file (case-insensitive)."""
     if not db_path:
         return False
-    return os.path.basename(str(db_path).strip()).lower() == EXPORT_LIBRARY_FILENAME
+    cleaned = str(db_path).strip()
+    if os.path.basename(cleaned).lower() == EXPORT_LIBRARY_FILENAME:
+        return True
+    if os.path.exists(cleaned) or os.path.islink(cleaned):
+        return os.path.basename(os.path.realpath(cleaned)).lower() == EXPORT_LIBRARY_FILENAME
+    return False
 
 
 def validate_master_db_path(db_path: str) -> None:
@@ -194,6 +199,8 @@ def open_database(db_path: str) -> Engine:
     from sqlcipher3 import dbapi2 as sqlcipher_driver
 
     validate_master_db_path(db_path)
+    if not os.path.isfile(db_path):
+        raise FileNotFoundError(f"Database file not found: {db_path}")
 
     master_key = deobfuscate(BLOB)
     candidate_keys = [master_key, None]
@@ -205,6 +212,7 @@ def open_database(db_path: str) -> Engine:
 
     for key in candidate_keys:
         engine: Optional[Engine] = None
+        returned = False
         try:
             if key:
                 url = f"sqlite+pysqlcipher://:{key}@/{db_path}?"
@@ -219,30 +227,36 @@ def open_database(db_path: str) -> Engine:
                 table_names = {r[0] for r in res}
 
                 if "djmdContent" in table_names or "djmdHistory" in table_names:
+                    returned = True
                     return engine
                 if table_names & ONELIBRARY_TABLES:
-                    engine.dispose()
                     raise UnsupportedDatabaseError(
                         f"Unsupported OneLibrary / exportLibrary.db schema in '{db_path}': "
                         "USB export (exportLibrary.db / OneLibrary) databases are not supported. "
                         "Please select your primary Rekordbox desktop master.db database."
                     )
                 if len(table_names) > 0:
-                    engine.dispose()
                     raise UnsupportedDatabaseError(
                         f"Unsupported database schema in '{db_path}': "
+                        "missing Rekordbox master.db tables (djmdContent / djmdHistory). "
+                        "Only master.db databases are supported."
+                    )
+                if key is None:
+                    raise UnsupportedDatabaseError(
+                        f"Unsupported empty database at '{db_path}': "
                         "missing Rekordbox master.db tables (djmdContent / djmdHistory). "
                         "Only master.db databases are supported."
                     )
         except UnsupportedDatabaseError:
             raise
         except Exception:
-            if engine is not None:
+            continue
+        finally:
+            if not returned and engine is not None:
                 try:
                     engine.dispose()
                 except Exception:
                     pass
-            continue
 
     raise RuntimeError(
         f"Unable to decrypt or open Rekordbox master.db at '{db_path}'. "

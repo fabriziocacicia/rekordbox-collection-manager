@@ -18,12 +18,14 @@ from sqlalchemy.engine import Engine
 
 from rekordbox_collection_manager.backup_restore import create_database_backup
 from rekordbox_collection_manager.utils import (
+    UnsupportedDatabaseError,
     build_exclude_streaming_clause,
     build_exclude_system_playlists_clause,
     get_default_master_db_path,
     get_rekordbox_timestamp,
     is_rekordbox_running,
     open_database,
+    validate_master_db_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -1217,6 +1219,12 @@ def run_sync_cycle(
         return SyncResult(success=False, message="Rekordbox is currently running")
 
     resolved_db_path = db_path or get_default_master_db_path()
+    if resolved_db_path:
+        try:
+            validate_master_db_path(resolved_db_path)
+        except UnsupportedDatabaseError as e:
+            logger.error("%s", e)
+            return SyncResult(success=False, message=str(e))
     if not resolved_db_path or not os.path.exists(resolved_db_path):
         logger.error("Could not locate Rekordbox master.db at: %s", resolved_db_path)
         return SyncResult(success=False, message=f"Could not locate Rekordbox master.db at {resolved_db_path}")
