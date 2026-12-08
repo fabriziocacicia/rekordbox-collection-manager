@@ -111,7 +111,29 @@ def ensure_rekordbox_not_running(force: bool = False, exit_on_running: bool = Tr
 # 2. Database & Path Resolution Utilities
 # ==============================================================================
 
-DEVICE_LIBRARY_PLUS_KEY = "r8gddnr4k847830ar6cqzbkk0el6qytmb3trbbx805jm74vez64i5o8fnrqryqls"
+EXPORT_LIBRARY_FILENAME = "exportlibrary.db"
+ONELIBRARY_TABLES = frozenset({"content", "history", "history_content"})
+
+
+class UnsupportedDatabaseError(ValueError):
+    """Raised when an unsupported database (such as USB exportLibrary.db / OneLibrary) is selected."""
+
+
+def is_export_library_path(db_path: Optional[str]) -> bool:
+    """Return True if db_path points to a Rekordbox USB exportLibrary.db file (case-insensitive)."""
+    if not db_path:
+        return False
+    return os.path.basename(str(db_path).strip()).lower() == EXPORT_LIBRARY_FILENAME
+
+
+def validate_master_db_path(db_path: str) -> None:
+    """Reject exportLibrary.db paths with a clear UnsupportedDatabaseError."""
+    if is_export_library_path(db_path):
+        raise UnsupportedDatabaseError(
+            f"Unsupported database '{os.path.basename(db_path)}': "
+            "USB export (exportLibrary.db / OneLibrary) databases are not supported. "
+            "Please select your primary Rekordbox desktop master.db database."
+        )
 
 
 def get_rekordbox_timestamp() -> str:
@@ -158,11 +180,12 @@ def get_default_master_db_path() -> Optional[str]:
     return None
 
 
-def open_database(db_path: str):
-    """Open an encrypted (SQLCipher) or unencrypted SQLite Rekordbox database.
+def open_database(db_path: str) -> Engine:
+    """Open a Rekordbox master.db database (SQLCipher or plaintext SQLite).
 
-    Tries Device Library Plus key, Master.db key, and plaintext.
-    Returns (engine, table_format) where table_format is 'djmdHistory', 'history', or 'unknown'.
+    Validates that the file is not an exportLibrary.db (OneLibrary) database
+    and contains Rekordbox master.db tables (djmdContent / djmdHistory).
+    Returns a SQLAlchemy Engine configured with NullPool.
     """
     from pyrekordbox.masterdb.database import BLOB
     from pyrekordbox.utils import deobfuscate
@@ -170,14 +193,10 @@ def open_database(db_path: str):
     from sqlalchemy.pool import NullPool
     from sqlcipher3 import dbapi2 as sqlcipher_driver
 
-    master_key = deobfuscate(BLOB)
+    validate_master_db_path(db_path)
 
-    # Determine probe order based on filename
-    is_export = "export" in os.path.basename(db_path).lower()
-    if is_export:
-        candidate_keys = [DEVICE_LIBRARY_PLUS_KEY, master_key, None]
-    else:
-        candidate_keys = [master_key, DEVICE_LIBRARY_PLUS_KEY, None]
+    master_key = deobfuscate(BLOB)
+    candidate_keys = [master_key, None]
 
     engine_kwargs = {
         "poolclass": NullPool,
@@ -185,6 +204,7 @@ def open_database(db_path: str):
     }
 
     for key in candidate_keys:
+        engine: Optional[Engine] = None
         try:
             if key:
                 url = f"sqlite+pysqlcipher://:{key}@/{db_path}?"
@@ -198,55 +218,45 @@ def open_database(db_path: str):
                 ).fetchall()
                 table_names = {r[0] for r in res}
 
-                if "djmdHistory" in table_names or "djmdContent" in table_names:
-                    return engine, "djmdHistory" if "djmdHistory" in table_names else "djmdContent"
-                elif "history" in table_names or "content" in table_names:
-                    return engine, "history" if "history" in table_names else "content"
-                elif len(table_names) > 0:
-                    return engine, "unknown"
+                if "djmdContent" in table_names or "djmdHistory" in table_names:
+                    return engine
+                if table_names & ONELIBRARY_TABLES:
+                    engine.dispose()
+                    raise UnsupportedDatabaseError(
+                        f"Unsupported OneLibrary / exportLibrary.db schema in '{db_path}': "
+                        "USB export (exportLibrary.db / OneLibrary) databases are not supported. "
+                        "Please select your primary Rekordbox desktop master.db database."
+                    )
+                if len(table_names) > 0:
+                    engine.dispose()
+                    raise UnsupportedDatabaseError(
+                        f"Unsupported database schema in '{db_path}': "
+                        "missing Rekordbox master.db tables (djmdContent / djmdHistory). "
+                        "Only master.db databases are supported."
+                    )
+        except UnsupportedDatabaseError:
+            raise
         except Exception:
+            if engine is not None:
+                try:
+                    engine.dispose()
+                except Exception:
+                    pass
             continue
 
     raise RuntimeError(
-        f"Unable to decrypt or open database at '{db_path}'. "
-        "File may be corrupted or encrypted with an unsupported key."
+        f"Unable to decrypt or open Rekordbox master.db at '{db_path}'. "
+        "Note: USB export (exportLibrary.db / OneLibrary) databases are not supported; "
+        "only master.db is supported."
     )
-
-
-def detect_content_table(engine: Engine) -> str:
-    """Detect whether database uses djmdContent or content table."""
-    with engine.connect() as conn:
-        res = conn.exec_driver_sql(
-            "SELECT name FROM sqlite_master WHERE type='table';"
-        ).fetchall()
-        table_names = {r[0] for r in res}
-        if "djmdContent" in table_names:
-            return "djmdContent"
-        elif "content" in table_names:
-            return "content"
-    return "djmdContent"
-
-
-def detect_history_table(engine: Engine) -> str:
-    """Detect whether database uses djmdHistory or history table."""
-    with engine.connect() as conn:
-        res = conn.exec_driver_sql(
-            "SELECT name FROM sqlite_master WHERE type='table';"
-        ).fetchall()
-        table_names = {r[0] for r in res}
-        if "djmdHistory" in table_names:
-            return "djmdHistory"
-        elif "history" in table_names:
-            return "history"
-    return "djmdHistory"
 
 
 def resolve_db_path(
     candidate_or_args: Any = None,
-    prompt_message: str = "Enter path to Rekordbox database (master.db or exportLibrary.db):",
+    prompt_message: str = "Enter path to Rekordbox master.db:",
     allow_prompt: bool = True,
 ) -> str:
-    """Determine database path from candidate string, argparse.Namespace, local exportLibrary.db, default master.db, or prompt."""
+    """Determine database path from candidate string, argparse.Namespace, default master.db, or prompt."""
     candidate: Optional[str] = None
     if isinstance(candidate_or_args, str):
         candidate = candidate_or_args
@@ -255,16 +265,12 @@ def resolve_db_path(
 
     if candidate:
         resolved = os.path.abspath(os.path.expanduser(candidate))
+        validate_master_db_path(resolved)
         if os.path.exists(resolved):
             return resolved
         if not allow_prompt:
             raise FileNotFoundError(f"Specified database file not found: {resolved}")
         print(f"⚠️  Specified database file not found: {resolved}")
-
-    # If exportLibrary.db is in the current working directory, use it
-    local_export = os.path.abspath("exportLibrary.db")
-    if os.path.exists(local_export):
-        return local_export
 
     # Try default Rekordbox master.db
     master_path = get_default_master_db_path()
@@ -273,7 +279,7 @@ def resolve_db_path(
             return master_path
         raise FileNotFoundError("Could not find default Rekordbox master.db. Please specify a path.")
 
-    default_prompt_path = master_path or "exportLibrary.db"
+    default_prompt_path = master_path or ""
 
     user_entered = questionary.path(
         prompt_message,
@@ -285,6 +291,12 @@ def resolve_db_path(
         sys.exit(1)
 
     resolved = os.path.abspath(os.path.expanduser(user_entered))
+    try:
+        validate_master_db_path(resolved)
+    except UnsupportedDatabaseError as e:
+        print(f"❌ {e}")
+        sys.exit(1)
+
     if not os.path.exists(resolved):
         print(f"❌ File not found: {resolved}")
         sys.exit(1)
@@ -1272,10 +1284,7 @@ def get_store_summary_counts(engine: Any) -> Dict[str, Dict[str, int]]:
     if engine is None:
         return results
 
-    try:
-        tbl = detect_content_table(engine)
-    except Exception:
-        return results
+    tbl = "djmdContent"
 
     try:
         with engine.connect() as conn:
@@ -1354,10 +1363,10 @@ def update_track_comment(
     content_id: str,
     comment: str,
 ) -> bool:
-    """Update Commnt field of a track in djmdContent or content table."""
+    """Update Commnt field of a track in djmdContent."""
     from sqlalchemy import text
 
-    tbl = detect_content_table(engine)
+    tbl = "djmdContent"
     now_utc = get_rekordbox_timestamp()
     with engine.begin() as conn:
         cols = {
@@ -1492,8 +1501,7 @@ def resolve_artwork_path(
 
     Rekordbox stores artwork references like '/PIONEER/Artwork/9e9/1e.../artwork.jpg'.
     On macOS / Pioneer installations, artwork lives under the 'share' directory
-    next to master.db (e.g. ~/Library/Pioneer/rekordbox/share/PIONEER/Artwork/...)
-    or relative to exportLibrary.db on USB drives.
+    next to master.db (e.g. ~/Library/Pioneer/rekordbox/share/PIONEER/Artwork/...).
     """
     if not image_path:
         return None

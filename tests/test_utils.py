@@ -3,21 +3,24 @@
 import argparse
 import os
 import re
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from sqlalchemy import create_engine
 
+import rekordbox_collection_manager.utils as utils_mod
 from rekordbox_collection_manager.utils import (
     BUY_STORE_COMMENT_TEMPLATES,
     KNOWN_STORES,
     MONTH_NAME_TO_INT,
+    UnsupportedDatabaseError,
     build_exclude_streaming_clause,
     build_track_record,
     clean_session_name,
     compose_history_name,
     compose_played_with,
-    detect_content_table,
     ensure_rekordbox_not_running,
     extract_date_from_name,
     extract_embedded_artwork,
@@ -29,6 +32,7 @@ from rekordbox_collection_manager.utils import (
     get_store_comment,
     install_rekordbox_artwork,
     is_aiff_track,
+    is_export_library_path,
     is_mp3_track,
     is_purchased_path,
     is_purchased_track,
@@ -37,6 +41,7 @@ from rekordbox_collection_manager.utils import (
     is_streaming_track,
     natural_sort_key,
     normalize_date_input,
+    open_database,
     parse_buy_store_from_comment,
     parse_history_name,
     parse_month_number,
@@ -46,6 +51,7 @@ from rekordbox_collection_manager.utils import (
     parse_year_month,
     resolve_db_path,
     update_track_comment,
+    validate_master_db_path,
 )
 
 
@@ -110,16 +116,143 @@ class TestUtils(unittest.TestCase):
         # Rekordbox UTC format: YYYY-MM-DD HH:MM:SS.mmm +00:00
         self.assertRegex(ts, r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} \+00:00$")
 
-    def test_detect_content_table(self):
-        engine_djmd = create_engine("sqlite:///:memory:")
-        with engine_djmd.begin() as conn:
-            conn.exec_driver_sql("CREATE TABLE djmdContent (ID TEXT);")
-        self.assertEqual(detect_content_table(engine_djmd), "djmdContent")
+    def test_is_export_library_path(self):
+        self.assertTrue(is_export_library_path("exportLibrary.db"))
+        self.assertTrue(is_export_library_path("/Volumes/USB/PIONEER/rekordbox/exportLibrary.db"))
+        self.assertTrue(is_export_library_path("EXPORTLIBRARY.DB"))
+        self.assertTrue(is_export_library_path("ExportLibrary.db"))
 
-        engine_content = create_engine("sqlite:///:memory:")
-        with engine_content.begin() as conn:
-            conn.exec_driver_sql("CREATE TABLE content (ID TEXT);")
-        self.assertEqual(detect_content_table(engine_content), "content")
+        self.assertFalse(is_export_library_path("master.db"))
+        self.assertFalse(is_export_library_path("/Users/dj/Library/Pioneer/rekordbox/master.db"))
+        self.assertFalse(is_export_library_path("master_export_backup.db"))
+        self.assertFalse(is_export_library_path(""))
+        self.assertFalse(is_export_library_path(None))
+
+    def test_validate_master_db_path(self):
+        self.assertTrue(issubclass(UnsupportedDatabaseError, ValueError))
+        validate_master_db_path("/Users/dj/Library/Pioneer/rekordbox/master.db")
+        with self.assertRaises(UnsupportedDatabaseError) as ctx:
+            validate_master_db_path("/Volumes/USB/PIONEER/rekordbox/exportLibrary.db")
+        msg = str(ctx.exception)
+        self.assertIn("master.db", msg)
+        self.assertTrue("exportLibrary.db" in msg or "OneLibrary" in msg)
+
+    def test_resolve_db_path_rejects_export_library(self):
+        for candidate in ("exportLibrary.db", "/tmp/exportLibrary.db"):
+            with self.assertRaises(UnsupportedDatabaseError):
+                resolve_db_path(candidate, allow_prompt=False)
+            with self.assertRaises(UnsupportedDatabaseError):
+                resolve_db_path(candidate, allow_prompt=True)
+            args = argparse.Namespace(db_path=candidate)
+            with self.assertRaises(UnsupportedDatabaseError):
+                resolve_db_path(args, allow_prompt=False)
+            with self.assertRaises(UnsupportedDatabaseError):
+                resolve_db_path(args, allow_prompt=True)
+
+    def test_resolve_db_path_does_not_auto_detect_cwd_export_library(self):
+        orig_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            (tmp_path / "exportLibrary.db").write_text("USB_DB")
+            master_file = tmp_path / "master.db"
+            master_file.write_text("MASTER_DB")
+
+            try:
+                os.chdir(tmp_path)
+                with patch(
+                    "rekordbox_collection_manager.utils.get_default_master_db_path",
+                    return_value=str(master_file),
+                ):
+                    self.assertEqual(
+                        os.path.realpath(resolve_db_path(allow_prompt=False)),
+                        os.path.realpath(str(master_file)),
+                    )
+
+                with patch(
+                    "rekordbox_collection_manager.utils.get_default_master_db_path",
+                    return_value=None,
+                ):
+                    with self.assertRaises(FileNotFoundError):
+                        resolve_db_path(allow_prompt=False)
+            finally:
+                os.chdir(orig_cwd)
+
+    def test_open_database_accepts_master_db_schema(self):
+        from sqlalchemy.engine import Engine
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "master.db"
+            seed_engine = create_engine(f"sqlite:///{db_path}")
+            with seed_engine.begin() as conn:
+                conn.exec_driver_sql("CREATE TABLE djmdContent (ID TEXT PRIMARY KEY, Title TEXT);")
+                conn.exec_driver_sql("INSERT INTO djmdContent (ID, Title) VALUES ('1', 'Test Track');")
+            seed_engine.dispose()
+
+            engine = open_database(str(db_path))
+            try:
+                self.assertIsInstance(engine, Engine)
+                self.assertNotIsInstance(engine, tuple)
+                with engine.connect() as conn:
+                    title = conn.exec_driver_sql("SELECT Title FROM djmdContent WHERE ID = '1';").scalar()
+                self.assertEqual(title, "Test Track")
+            finally:
+                engine.dispose()
+
+    def test_open_database_rejects_export_library_filename(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "exportLibrary.db"
+            seed_engine = create_engine(f"sqlite:///{db_path}")
+            with seed_engine.begin() as conn:
+                conn.exec_driver_sql("CREATE TABLE djmdContent (ID TEXT PRIMARY KEY, Title TEXT);")
+            seed_engine.dispose()
+
+            with self.assertRaises(UnsupportedDatabaseError) as ctx:
+                open_database(str(db_path))
+            self.assertIn("master.db", str(ctx.exception))
+
+    def test_open_database_rejects_renamed_onelibrary_schema(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "renamed_usb.db"
+            seed_engine = create_engine(f"sqlite:///{db_path}")
+            with seed_engine.begin() as conn:
+                conn.exec_driver_sql("CREATE TABLE content (content_id INTEGER PRIMARY KEY);")
+                conn.exec_driver_sql("CREATE TABLE history (history_id INTEGER PRIMARY KEY);")
+                conn.exec_driver_sql("CREATE TABLE history_content (history_id INTEGER, content_id INTEGER);")
+            seed_engine.dispose()
+
+            with self.assertRaises(UnsupportedDatabaseError) as ctx:
+                open_database(str(db_path))
+            msg = str(ctx.exception)
+            self.assertIn("master.db", msg)
+            self.assertTrue("exportLibrary.db" in msg or "OneLibrary" in msg)
+
+    def test_open_database_rejects_unknown_schema(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "other.db"
+            seed_engine = create_engine(f"sqlite:///{db_path}")
+            with seed_engine.begin() as conn:
+                conn.exec_driver_sql("CREATE TABLE unrelated (id INTEGER);")
+            seed_engine.dispose()
+
+            with self.assertRaises(UnsupportedDatabaseError) as ctx:
+                open_database(str(db_path))
+            self.assertIn("master.db", str(ctx.exception))
+
+    def test_open_database_rejects_corrupt_or_wrong_key_db(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "bad.db"
+            db_path.write_bytes(b"not a valid sqlite or sqlcipher database at all!")
+
+            with self.assertRaises(RuntimeError) as ctx:
+                open_database(str(db_path))
+            msg = str(ctx.exception)
+            self.assertIn("master.db", msg)
+            self.assertTrue("exportLibrary.db" in msg or "OneLibrary" in msg)
+
+    def test_removed_legacy_export_symbols(self):
+        self.assertFalse(hasattr(utils_mod, "DEVICE_LIBRARY_PLUS_KEY"))
+        self.assertFalse(hasattr(utils_mod, "detect_content_table"))
+        self.assertFalse(hasattr(utils_mod, "detect_history_table"))
 
     def test_resolve_db_path_with_string_and_namespace(self):
         test_file = os.path.abspath("pyproject.toml")
