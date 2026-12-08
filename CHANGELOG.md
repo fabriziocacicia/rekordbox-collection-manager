@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.3] - 2026-12-08
+
 ### Fixed
 
 - **playlists**: Generate a 32-bit numeric `ID` and populate `UUID` / `rb_data_status` when creating `πagged-Unbound` in `djmdPlaylist` (and `UUID` / `rb_data_status` on `djmdSongPlaylist` rows) to prevent Rekordbox 7.3.0 Sync Manager stack-overflow crashes (#38)
@@ -425,7 +427,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remove header sidebar toggle button and update info text font stack
 - Remove auto-extract dates feature and update tests
 
-[Unreleased]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.2...HEAD
+[Unreleased]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.3...HEAD
+[0.24.3]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.2...v0.24.3
 [0.24.2]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.1...v0.24.2
 [0.24.1]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.0...v0.24.1
 [0.24.0]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.23.0...v0.24.0
