@@ -18,7 +18,6 @@ from rekordbox_collection_manager.utils import (
     build_exclude_streaming_clause,
     build_exclude_system_playlists_clause,
     build_track_record,
-    detect_content_table,
     ensure_rekordbox_not_running,
     format_location_display,
     get_rekordbox_timestamp,
@@ -47,7 +46,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "--db-path",
         dest="db_path",
         default=None,
-        help="Path to Rekordbox database file (master.db or exportLibrary.db).",
+        help="Path to Rekordbox master.db file.",
     )
     parser.add_argument(
         "-i",
@@ -139,7 +138,7 @@ def search_tracks(
 ) -> List[Dict[str, Any]]:
     """Search for tracks matching query string with rich metadata and filter support.
 
-    Dynamically queries djmdContent (or generic content table) and joins
+    Dynamically queries djmdContent and joins
     artist, album, genre, key, tags, and real playlists when present.
     Supports text searching, purchased filtering ('all', 'purchased', 'downloaded', 'purchasable'),
     play count filtering ('all', 'played', 'unplayed'), musical key, tempo/BPM range,
@@ -159,20 +158,11 @@ def search_tracks(
         ).fetchall()
         existing_tables = {r[0] for r in all_tables_res}
 
-        if table_name is None:
-            if "djmdContent" in existing_tables:
-                table_name = "djmdContent"
-            elif "content" in existing_tables:
-                table_name = "content"
-            else:
-                table_name = "djmdContent"
-
-        cols = {
-            r[1]
-            for r in conn.exec_driver_sql(f"PRAGMA table_info({table_name});").fetchall()
-        }
-
-        if table_name == "djmdContent":
+        if "djmdContent" in existing_tables:
+            cols = {
+                r[1]
+                for r in conn.exec_driver_sql("PRAGMA table_info(djmdContent);").fetchall()
+            }
             joins = []
             if "djmdArtist" in existing_tables and "ArtistID" in cols:
                 joins.append("LEFT JOIN djmdArtist a ON c.ArtistID = a.ID")
@@ -768,69 +758,6 @@ def search_tracks(
                     rec["playlists"] = playlists_by_cid.get(rec["id"], [])
                 records.append(rec)
 
-        else:
-            # Fallback for generic content table
-            count_col = "DJPlayCount" if "DJPlayCount" in cols else ("PlayCount" if "PlayCount" in cols else None)
-            count_expr = count_col if count_col else "0"
-
-            play_filter = ""
-            if play_count_filter == "played" and count_col:
-                play_filter = f"AND ({count_col} > 0)"
-            elif play_count_filter == "unplayed" and count_col:
-                play_filter = f"AND ({count_col} = 0 OR {count_col} IS NULL)"
-
-            fallback_purchased_clause = ""
-            if "FolderPath" in cols:
-                fb_purchased_sql = """(
-                    FolderPath LIKE '%/Purchased/%' 
-                    OR FolderPath LIKE '%/Purchased' 
-                    OR FolderPath LIKE '%\\Purchased\\%' 
-                    OR FolderPath LIKE '%\\Purchased'
-                )"""
-                p_mode = str(purchased_filter or "all").strip().lower()
-                if p_mode == "purchased":
-                    fallback_purchased_clause = f"AND {fb_purchased_sql}"
-                elif p_mode in ("downloaded", "unpurchased", "non_purchased", "exclude_purchased"):
-                    fallback_purchased_clause = f"AND NOT {fb_purchased_sql}"
-                elif p_mode in ("purchasable", "buyable"):
-                    fallback_purchased_clause = f"AND NOT {fb_purchased_sql} AND ({count_expr} >= 3)"
-                    play_filter = ""
-
-            if sort_by in ("play_count", "plays"):
-                fallback_order = f"{count_expr} {order_dir}, Title ASC"
-            elif sort_by == "title" and is_desc:
-                fallback_order = "Title DESC"
-            else:
-                fallback_order = "Title ASC"
-
-            limit_clause = "LIMIT :limit" if (limit and limit > 0) else ""
-
-            fallback_streaming_filter = ""
-            if exclude_streaming and content_id is None:
-                fallback_streaming_filter = build_exclude_streaming_clause(cols, table_alias=None)
-
-            if content_id is not None:
-                where_clause = "WHERE ID = :content_id"
-                params = {"content_id": str(content_id)}
-            else:
-                where_clause = f"WHERE Title LIKE :pattern {play_filter} {fallback_purchased_clause} {fallback_streaming_filter}"
-                params = {"pattern": pattern}
-
-            if limit and limit > 0:
-                params["limit"] = limit
-
-            sql = f"""
-                SELECT ID, Title, {count_expr} AS DJPlayCount
-                FROM {table_name}
-                {where_clause}
-                ORDER BY {fallback_order}
-                {limit_clause};
-            """
-
-            rows = conn.execute(text(sql), params).mappings().fetchall()
-            for r in rows:
-                records.append(build_track_record(r, extra={"table": table_name}))
-
     return records
 
 
@@ -916,11 +843,10 @@ def fetch_distinct_keys(engine: Engine, conn: Optional[Any] = None) -> List[str]
         if "djmdKey" not in tables:
             return []
 
-        table_name = next((t for t in ("djmdContent", "content") if t in tables), None)
-        if table_name:
+        if "djmdContent" in tables:
             cols = {
                 r[1]
-                for r in c.exec_driver_sql(f"PRAGMA table_info({table_name});").fetchall()
+                for r in c.exec_driver_sql("PRAGMA table_info(djmdContent);").fetchall()
             }
             if "KeyID" in cols:
                 del_clause = (
@@ -932,7 +858,7 @@ def fetch_distinct_keys(engine: Engine, conn: Optional[Any] = None) -> List[str]
 
                 sql = f"""
                     SELECT DISTINCT k.ScaleName
-                    FROM {table_name} c
+                    FROM djmdContent c
                     JOIN djmdKey k ON c.KeyID = k.ID
                     WHERE k.ScaleName IS NOT NULL AND TRIM(k.ScaleName) != ''
                       {del_clause} {streaming_clause}
@@ -951,7 +877,7 @@ def fetch_distinct_keys(engine: Engine, conn: Optional[Any] = None) -> List[str]
 def fetch_distinct_file_types(engine: Engine, conn: Optional[Any] = None) -> List[str]:
     """Fetch distinct audio file formats (e.g. MP3, AIFF, FLAC, WAV, M4A) present in the database.
 
-    Dynamically queries djmdContent / content (ignoring soft-deleted and streaming tracks),
+    Dynamically queries djmdContent (ignoring soft-deleted and streaming tracks),
     mapping Rekordbox FileType IDs and inspecting file extensions.
     Returns an alphabetically sorted list of uppercase format strings (e.g. ['AIFF', 'M4A', 'MP3', 'WAV']).
     """
@@ -963,9 +889,10 @@ def fetch_distinct_file_types(engine: Engine, conn: Optional[Any] = None) -> Lis
                 "SELECT name FROM sqlite_master WHERE type='table';"
             ).fetchall()
         }
-        table_name = next((t for t in ("djmdContent", "content") if t in tables), None)
-        if not table_name:
+        if "djmdContent" not in tables:
             return []
+
+        table_name = "djmdContent"
 
         cols = {
             r[1]
@@ -1399,8 +1326,7 @@ def update_track_play_count(
     Ensures play count is never negative (minimum 0).
     Updates updated_at timestamp if column is present.
     """
-    if table_name is None:
-        table_name = detect_content_table(engine)
+    table_name = table_name or "djmdContent"
 
     now_utc = get_rekordbox_timestamp()
 
@@ -1448,8 +1374,7 @@ def set_track_play_count(
     Returns (old_count, new_count).
     Updates updated_at timestamp if column is present.
     """
-    if table_name is None:
-        table_name = detect_content_table(engine)
+    table_name = table_name or "djmdContent"
 
     now_utc = get_rekordbox_timestamp()
     target_count = max(0, int(new_count))
@@ -1501,8 +1426,7 @@ def batch_update_track_play_counts(
     if not updates:
         return 0
 
-    if table_name is None:
-        table_name = detect_content_table(engine)
+    table_name = table_name or "djmdContent"
 
     now_utc = get_rekordbox_timestamp()
 
@@ -1680,12 +1604,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     # 1. Always verify Rekordbox is not running before touching DB
     ensure_rekordbox_not_running(force=getattr(args, "force", False))
 
-    # 2. Resolve database path
-    db_path = resolve_db_path(args)
-
-    print(f"Opening Rekordbox database: {db_path} ...")
+    # 2. Resolve and open database
     try:
-        engine, _ = open_database(db_path)
+        db_path = resolve_db_path(args)
+        print(f"Opening Rekordbox database: {db_path} ...")
+        engine = open_database(db_path)
     except Exception as e:
         print(f"❌ Error opening database: {e}")
         sys.exit(1)

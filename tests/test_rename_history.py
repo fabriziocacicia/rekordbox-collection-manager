@@ -78,14 +78,14 @@ class TestRenameHistory(unittest.TestCase):
                 VALUES ('202609', '9', '2026-09-09', 1);
             """)
 
-        records = fetch_history_records(engine, "djmdHistory")
+        records = fetch_history_records(engine)
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["id"], "100")
         self.assertEqual(records[0]["name"], "HISTORY 2026-09-14")
 
         update_history_record(engine, records[0], "HISTORY 2026-09-13", "2026-09-13")
 
-        updated_records = fetch_history_records(engine, "djmdHistory")
+        updated_records = fetch_history_records(engine)
         self.assertEqual(updated_records[0]["name"], "HISTORY 2026-09-13")
         self.assertEqual(updated_records[0]["date"], "2026-09-13")
 
@@ -116,7 +116,7 @@ class TestRenameHistory(unittest.TestCase):
                 VALUES ('3', 3, 'HISTORY 2026-07-06', '2026-07-06 11:00:00', 0, '202607', 0);
             """)
 
-        records = fetch_history_records(engine, "djmdHistory")
+        records = fetch_history_records(engine)
         self.assertEqual(len(records), 2)
         record_ids = {r["id"] for r in records}
         self.assertIn("1", record_ids)
@@ -182,7 +182,7 @@ class TestRenameHistory(unittest.TestCase):
                 VALUES ('202609', '9', 1, '2026');
             """)
 
-        records = fetch_history_records(engine, "djmdHistory")
+        records = fetch_history_records(engine)
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["parent_id"], "202609")
 
@@ -224,7 +224,7 @@ class TestRenameHistory(unittest.TestCase):
                 VALUES ('100', 'HISTORY 2026-08-31', '2026-08-31 15:00:00', 0, '202609');
             """)
 
-        records = fetch_history_records(engine, "djmdHistory")
+        records = fetch_history_records(engine)
         new_parent = update_history_record(engine, records[0], "SET IN AUGUST", None)
         self.assertEqual(new_parent, "202608")
 
@@ -232,31 +232,6 @@ class TestRenameHistory(unittest.TestCase):
             session = conn.exec_driver_sql("SELECT ParentID, Name FROM djmdHistory WHERE ID = '100'").mappings().first()
             self.assertEqual(session["ParentID"], "202608")
             self.assertEqual(session["Name"], "SET IN AUGUST")
-
-    def test_fetch_and_update_device_history(self):
-        engine = create_engine("sqlite:///:memory:")
-        with engine.begin() as conn:
-            conn.exec_driver_sql("""
-                CREATE TABLE history (
-                    history_id INTEGER PRIMARY KEY,
-                    name VARCHAR(255),
-                    attribute INTEGER
-                );
-            """)
-            conn.exec_driver_sql("""
-                INSERT INTO history (history_id, name, attribute) 
-                VALUES (1, 'SESSION 1', 0);
-            """)
-
-        records = fetch_history_records(engine, "history")
-        self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]["id"], "1")
-        self.assertEqual(records[0]["name"], "SESSION 1")
-
-        update_history_record(engine, records[0], "SET AT CLUB")
-
-        updated_records = fetch_history_records(engine, "history")
-        self.assertEqual(updated_records[0]["name"], "SET AT CLUB")
 
     def test_interactive_session_flow(self):
         engine = create_engine("sqlite:///:memory:")
@@ -286,13 +261,13 @@ class TestRenameHistory(unittest.TestCase):
             ]
             mock_confirm.return_value.ask.return_value = False
 
-            run_interactive_session(engine, "djmdHistory", "dummy.db")
+            run_interactive_session(engine, "dummy.db")
 
             self.assertEqual(mock_text.call_args_list[0][1]["default"], "HISTORY 2026-09-14")
             self.assertEqual(mock_text.call_args_list[1][1]["default"], "")
             self.assertEqual(mock_text.call_args_list[2][1]["default"], "")
 
-        records = fetch_history_records(engine, "djmdHistory")
+        records = fetch_history_records(engine)
         self.assertEqual(records[0]["name"], "HISTORY 2026-09-13")
         # DateCreated is untouched
         self.assertEqual(records[0]["date"], "2026-09-14")
@@ -335,7 +310,7 @@ class TestRenameHistory(unittest.TestCase):
             ]
             mock_confirm.return_value.ask.return_value = False
 
-            run_interactive_session(engine, "djmdHistory", "dummy.db")
+            run_interactive_session(engine, "dummy.db")
 
             # Verify choice had mismatch warning indicator
             choices = mock_select.call_args[1]["choices"]
@@ -376,14 +351,14 @@ class TestRenameHistory(unittest.TestCase):
             ]
             mock_confirm.return_value.ask.return_value = False
 
-            run_interactive_session(engine, "djmdHistory", "dummy.db")
+            run_interactive_session(engine, "dummy.db")
 
             # Check that defaults were pre-filled correctly by parsing existing name
             self.assertEqual(mock_text.call_args_list[0][1]["default"], "HISTORY 2026-07-24 (1)")
             self.assertEqual(mock_text.call_args_list[1][1]["default"], "Space")
             self.assertEqual(mock_text.call_args_list[2][1]["default"], "Carl Cox")
 
-        records = fetch_history_records(engine, "djmdHistory")
+        records = fetch_history_records(engine)
         self.assertEqual(records[0]["name"], "HISTORY 2026-07-25 (2) @ Amnesia w Marco Carola")
         # DateCreated remains untouched
         self.assertEqual(records[0]["date"], "2026-07-24 23:00:00")
@@ -418,14 +393,14 @@ class TestRenameHistory(unittest.TestCase):
             ]
             mock_confirm.return_value.ask.return_value = False
 
-            run_interactive_session(engine, "djmdHistory", "dummy.db")
+            run_interactive_session(engine, "dummy.db")
 
             # Check prefilled defaults
             self.assertEqual(mock_text.call_args_list[0][1]["default"], "HISTORY 2026-07-24")
             self.assertEqual(mock_text.call_args_list[1][1]["default"], "Fabric")
             self.assertEqual(mock_text.call_args_list[2][1]["default"], "")
 
-        records = fetch_history_records(engine, "djmdHistory")
+        records = fetch_history_records(engine)
         self.assertEqual(records[0]["name"], "HISTORY 2026-07-24 w Carl Cox")
 
     def test_main_aborts_when_rekordbox_running(self):
@@ -434,10 +409,16 @@ class TestRenameHistory(unittest.TestCase):
                 main(["dummy.db"])
             self.assertEqual(cm.exception.code, 1)
 
+    def test_main_rejects_export_library_db(self):
+        with patch("rekordbox_collection_manager.rename_history.ensure_rekordbox_not_running"):
+            with self.assertRaises(SystemExit) as cm:
+                main(["/Volumes/USB/PIONEER/rekordbox/exportLibrary.db"])
+            self.assertEqual(cm.exception.code, 1)
+
     def test_main_force_passes_flag_to_ensure_check(self):
         with patch("rekordbox_collection_manager.rename_history.ensure_rekordbox_not_running") as mock_ensure, \
              patch("rekordbox_collection_manager.rename_history.resolve_db_path", return_value="dummy.db"), \
-             patch("rekordbox_collection_manager.rename_history.open_database", return_value=(MagicMock(), "djmdHistory")), \
+             patch("rekordbox_collection_manager.rename_history.open_database", return_value=MagicMock()), \
              patch("rekordbox_collection_manager.rename_history.run_interactive_session") as mock_session:
             main(["--force", "dummy.db"])
             mock_ensure.assert_called_once_with(force=True)
@@ -618,7 +599,7 @@ class TestRenameHistory(unittest.TestCase):
             conn.exec_driver_sql("INSERT INTO djmdHistory VALUES ('202601', 2, '1', 1, '2026', '2026-01-01', NULL);")
             conn.exec_driver_sql("INSERT INTO djmdHistory VALUES ('s1', 1, 'OLD SESSION', 0, '202601', '2026-01-01 10:00:00', NULL);")
 
-        records = fetch_history_records(engine, "djmdHistory")
+        records = fetch_history_records(engine)
         update_history_record(engine, records[0], "RENAMED SESSION", None)
 
         with engine.connect() as conn:
@@ -628,7 +609,7 @@ class TestRenameHistory(unittest.TestCase):
     def test_main_realign_flag(self):
         with patch("rekordbox_collection_manager.rename_history.ensure_rekordbox_not_running"), \
              patch("rekordbox_collection_manager.rename_history.resolve_db_path", return_value="dummy.db"), \
-             patch("rekordbox_collection_manager.rename_history.open_database", return_value=(MagicMock(), "djmdHistory")), \
+             patch("rekordbox_collection_manager.rename_history.open_database", return_value=MagicMock()), \
              patch("rekordbox_collection_manager.rename_history.realign_history_order", return_value={"updated_rows": 10, "parents_processed": 5}) as mock_realign, \
              patch("rekordbox_collection_manager.rename_history.run_interactive_session") as mock_session:
 
@@ -657,7 +638,7 @@ class TestRenameHistory(unittest.TestCase):
             # First loop: user chooses __REALIGN__, second loop: user cancels
             mock_select.return_value.ask.side_effect = ["__REALIGN__", "__CANCEL__"]
 
-            run_interactive_session(engine, "djmdHistory", "dummy.db")
+            run_interactive_session(engine, "dummy.db")
 
             mock_realign.assert_called_once_with(engine)
 
@@ -699,7 +680,7 @@ class TestRenameHistory(unittest.TestCase):
             conn.exec_driver_sql("INSERT INTO djmdHistory VALUES ('202608', 1, '8', 1, '2026', '2026-08-01', NULL);")
             conn.exec_driver_sql("INSERT INTO djmdHistory VALUES ('s1', 1, 'HISTORY 2026-08-01', 0, '202608', '2026-08-01 17:13:20', NULL);")
 
-        records = fetch_history_records(engine, "djmdHistory")
+        records = fetch_history_records(engine)
         # User changes Name to July date, without changing new_date (or new_date=None)
         new_parent = update_history_record(engine, records[0], "HISTORY 2026-07-29", None)
         self.assertEqual(new_parent, "202607")

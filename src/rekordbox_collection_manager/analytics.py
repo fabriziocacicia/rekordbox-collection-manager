@@ -23,8 +23,6 @@ from sqlalchemy.engine import Engine
 
 from rekordbox_collection_manager.utils import (
     build_exclude_streaming_clause,
-    detect_content_table,
-    detect_history_table,
     ensure_rekordbox_not_running,
     get_rekordbox_timestamp,
 )
@@ -484,10 +482,7 @@ def compute_analytics(
     transition_min_frequency: int = 2,
     burnout_percentile: float = 80.0,
 ) -> AnalyticsSnapshot:
-    """Run full ETL and compute deterministic analytics from Rekordbox SQLite database."""
-    content_table = detect_content_table(engine)
-    history_table = detect_history_table(engine)
-
+    """Run full ETL and compute deterministic analytics from Rekordbox master.db."""
     with engine.connect() as conn:
         tables_res = conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table';").fetchall()
         existing_tables = {r[0] for r in tables_res}
@@ -495,97 +490,106 @@ def compute_analytics(
         # ----------------------------------------------------------------------
         # 1. Fetch Collection Tracks
         # ----------------------------------------------------------------------
-        c_cols = {r[1] for r in conn.exec_driver_sql(f"PRAGMA table_info({content_table});").fetchall()}
-        has_c_del = "rb_local_deleted" in c_cols
-        c_del_clause = f"AND (c.rb_local_deleted = 0 OR c.rb_local_deleted IS NULL)" if has_c_del else ""
-        c_stream_clause = build_exclude_streaming_clause(c_cols, table_alias="c")
+        raw_tracks = []
+        c_cols: Set[str] = set()
+        c_del_clause = ""
+        c_stream_clause = ""
+        time_col = "c.Length"
 
-        # Key column resolution
-        has_djmd_key = "djmdKey" in existing_tables
-        key_select = "COALESCE(k.ScaleName, '') AS ScaleName" if has_djmd_key else "'' AS ScaleName"
-        key_join = "LEFT JOIN djmdKey k ON c.KeyID = k.ID" if has_djmd_key else ""
+        if "djmdContent" in existing_tables:
+            c_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdContent);").fetchall()}
+            has_c_del = "rb_local_deleted" in c_cols
+            c_del_clause = "AND (c.rb_local_deleted = 0 OR c.rb_local_deleted IS NULL)" if has_c_del else ""
+            c_stream_clause = build_exclude_streaming_clause(c_cols, table_alias="c")
 
-        # Artist resolution
-        has_djmd_artist = "djmdArtist" in existing_tables
-        artist_select = "COALESCE(a.Name, c.SrcArtistName, 'Unknown Artist') AS ArtistName" if has_djmd_artist else "COALESCE(c.SrcArtistName, 'Unknown Artist') AS ArtistName"
-        artist_join = "LEFT JOIN djmdArtist a ON c.ArtistID = a.ID" if has_djmd_artist else ""
+            # Key column resolution
+            has_djmd_key = "djmdKey" in existing_tables
+            key_select = "COALESCE(k.ScaleName, '') AS ScaleName" if has_djmd_key else "'' AS ScaleName"
+            key_join = "LEFT JOIN djmdKey k ON c.KeyID = k.ID" if has_djmd_key else ""
 
-        # Album resolution
-        has_djmd_album = "djmdAlbum" in existing_tables
-        album_select = "COALESCE(al.Name, '') AS AlbumName" if has_djmd_album else "'' AS AlbumName"
-        album_join = "LEFT JOIN djmdAlbum al ON c.AlbumID = al.ID" if has_djmd_album else ""
+            # Artist resolution
+            has_djmd_artist = "djmdArtist" in existing_tables
+            artist_select = "COALESCE(a.Name, c.SrcArtistName, 'Unknown Artist') AS ArtistName" if has_djmd_artist else "COALESCE(c.SrcArtistName, 'Unknown Artist') AS ArtistName"
+            artist_join = "LEFT JOIN djmdArtist a ON c.ArtistID = a.ID" if has_djmd_artist else ""
 
-        # Date added resolution
-        date_col = "c.created_at" if "created_at" in c_cols else ("c.DateCreated" if "DateCreated" in c_cols else ("c.DateAdded" if "DateAdded" in c_cols else "NULL"))
-        folder_col = "c.FolderPath" if "FolderPath" in c_cols else "''"
-        bpm_col = "c.BPM" if "BPM" in c_cols else "0"
-        time_col = "c.Length" if "Length" in c_cols else ("c.TotalTime" if "TotalTime" in c_cols else "0")
-        rating_col = "c.Rating" if "Rating" in c_cols else ("c.rating" if "rating" in c_cols else "0")
-        plays_col = "c.DJPlayCount" if "DJPlayCount" in c_cols else ("c.play_count" if "play_count" in c_cols else "0")
+            # Album resolution
+            has_djmd_album = "djmdAlbum" in existing_tables
+            album_select = "COALESCE(al.Name, '') AS AlbumName" if has_djmd_album else "'' AS AlbumName"
+            album_join = "LEFT JOIN djmdAlbum al ON c.AlbumID = al.ID" if has_djmd_album else ""
 
-        track_query = text(f"""
-            SELECT
-                c.ID,
-                COALESCE(c.Title, '(Untitled)') AS Title,
-                {artist_select},
-                {album_select},
-                {key_select},
-                {bpm_col} AS BPM,
-                {time_col} AS TotalTime,
-                {rating_col} AS Rating,
-                {plays_col} AS DJPlayCount,
-                {date_col} AS DateAdded,
-                {folder_col} AS FolderPath
-            FROM {content_table} c
-            {artist_join}
-            {album_join}
-            {key_join}
-            WHERE 1=1
-            {c_del_clause}
-            {c_stream_clause};
-        """)
-        raw_tracks = conn.execute(track_query).mappings().fetchall()
+            # Date added resolution
+            date_col = "c.created_at" if "created_at" in c_cols else ("c.DateCreated" if "DateCreated" in c_cols else ("c.DateAdded" if "DateAdded" in c_cols else "NULL"))
+            folder_col = "c.FolderPath" if "FolderPath" in c_cols else "''"
+            bpm_col = "c.BPM" if "BPM" in c_cols else "0"
+            time_col = "c.Length" if "Length" in c_cols else ("c.TotalTime" if "TotalTime" in c_cols else "0")
+            rating_col = "c.Rating" if "Rating" in c_cols else "0"
+            plays_col = "c.DJPlayCount" if "DJPlayCount" in c_cols else "0"
+
+            track_query = text(f"""
+                SELECT
+                    c.ID,
+                    COALESCE(c.Title, '(Untitled)') AS Title,
+                    {artist_select},
+                    {album_select},
+                    {key_select},
+                    {bpm_col} AS BPM,
+                    {time_col} AS TotalTime,
+                    {rating_col} AS Rating,
+                    {plays_col} AS DJPlayCount,
+                    {date_col} AS DateAdded,
+                    {folder_col} AS FolderPath
+                FROM djmdContent c
+                {artist_join}
+                {album_join}
+                {key_join}
+                WHERE 1=1
+                {c_del_clause}
+                {c_stream_clause};
+            """)
+            raw_tracks = conn.execute(track_query).mappings().fetchall()
 
         # ----------------------------------------------------------------------
         # 2. Fetch History Sessions & Played Songs
         # ----------------------------------------------------------------------
-        song_history_table = "djmdSongHistory" if "djmdSongHistory" in existing_tables else "history_song"
-        h_cols = {r[1] for r in conn.exec_driver_sql(f"PRAGMA table_info({history_table});").fetchall()}
-        sh_cols = {r[1] for r in conn.exec_driver_sql(f"PRAGMA table_info({song_history_table});").fetchall()} if song_history_table in existing_tables else set()
-
-        has_h_del = "rb_local_deleted" in h_cols
-        h_del_clause = f"AND (h.rb_local_deleted = 0 OR h.rb_local_deleted IS NULL)" if has_h_del else ""
-
-        has_sh_del = "rb_local_deleted" in sh_cols
-        sh_del_clause = f"AND (sh.rb_local_deleted = 0 OR sh.rb_local_deleted IS NULL)" if has_sh_del else ""
-
-        h_id_col = "h.ID" if "ID" in h_cols else "h.history_id"
-        h_name_col = "h.Name" if "Name" in h_cols else "h.name"
-        h_date_col = "h.DateCreated" if "DateCreated" in h_cols else ("h.created_at" if "created_at" in h_cols else "NULL")
-
-        sh_order_col = "sh.HistoryOrder" if "HistoryOrder" in sh_cols else ("sh.sort_order" if "sort_order" in sh_cols else "sh.ID")
-        sh_content_col = "sh.ContentID" if "ContentID" in sh_cols else "sh.content_id"
-        sh_h_id_col = "sh.HistoryID" if "HistoryID" in sh_cols else "sh.history_id"
-
         history_rows: List[Dict[str, Any]] = []
-        if song_history_table in existing_tables:
+        if (
+            "djmdContent" in existing_tables
+            and "djmdHistory" in existing_tables
+            and "djmdSongHistory" in existing_tables
+        ):
+            h_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdHistory);").fetchall()}
+            sh_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdSongHistory);").fetchall()}
+
+            has_h_del = "rb_local_deleted" in h_cols
+            h_del_clause = "AND (h.rb_local_deleted = 0 OR h.rb_local_deleted IS NULL)" if has_h_del else ""
+
+            has_sh_del = "rb_local_deleted" in sh_cols
+            sh_del_clause = "AND (sh.rb_local_deleted = 0 OR sh.rb_local_deleted IS NULL)" if has_sh_del else ""
+
+            h_date_col = "h.DateCreated" if "DateCreated" in h_cols else ("h.created_at" if "created_at" in h_cols else "NULL")
+            sh_order_col = (
+                "sh.HistoryOrder"
+                if "HistoryOrder" in sh_cols
+                else ("sh.TrackNo" if "TrackNo" in sh_cols else "sh.ID")
+            )
+
             sessions_query = text(f"""
                 SELECT
-                    {h_id_col} AS HistoryID,
-                    {h_name_col} AS SessionName,
+                    h.ID AS HistoryID,
+                    h.Name AS SessionName,
                     {h_date_col} AS DateCreated,
-                    {sh_content_col} AS ContentID,
+                    sh.ContentID AS ContentID,
                     {sh_order_col} AS HistoryOrder,
                     {time_col} AS TrackDuration
-                FROM {history_table} h
-                JOIN {song_history_table} sh ON {h_id_col} = {sh_h_id_col}
-                JOIN {content_table} c ON {sh_content_col} = c.ID
+                FROM djmdHistory h
+                JOIN djmdSongHistory sh ON h.ID = sh.HistoryID
+                JOIN djmdContent c ON sh.ContentID = c.ID
                 WHERE 1=1
                 {h_del_clause}
                 {sh_del_clause}
                 {c_del_clause}
                 {c_stream_clause}
-                ORDER BY {h_id_col}, {sh_order_col} ASC;
+                ORDER BY h.ID, {sh_order_col} ASC;
             """)
             history_rows = conn.execute(sessions_query).mappings().fetchall()
 

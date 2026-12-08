@@ -309,7 +309,7 @@ def reconcile_unbound_playlist(
                 create_database_backup(resolved_path, force=True)
             except Exception as e:
                 logger.warning("Safety backup warning (proceeding): %s", e)
-        engine, _ = open_database(resolved_path)
+        engine = open_database(resolved_path)
     elif create_backup and db_path and os.path.exists(db_path):
         try:
             create_database_backup(db_path, force=True)
@@ -525,7 +525,7 @@ def sync_unbound_cli() -> None:
             if not db_path or not os.path.exists(db_path):
                 print(f"Error: master.db not found at {db_path}", file=sys.stderr)
                 sys.exit(1)
-            engine, _ = open_database(db_path)
+            engine = open_database(db_path)
             with engine.connect() as conn:
                 existing = conn.execute(
                     text("SELECT ID FROM djmdPlaylist WHERE Name = :name AND ParentID = 'root' LIMIT 1;"),

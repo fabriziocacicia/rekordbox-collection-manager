@@ -341,7 +341,7 @@ class TestUnboundPlaylistBackend(unittest.TestCase):
         """Verify CLI --dry-run terminates with exit code 0."""
         from rekordbox_collection_manager.unbound_playlist import sync_unbound_cli
 
-        mock_open_db.return_value = (self.engine, None)
+        mock_open_db.return_value = self.engine
 
         with self.assertRaises(SystemExit) as cm:
             sync_unbound_cli()

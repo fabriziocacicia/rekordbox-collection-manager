@@ -1,4 +1,4 @@
-"""Interactive CLI tool to rename Rekordbox history sessions in master.db or exportLibrary.db."""
+"""Interactive CLI tool to rename Rekordbox history sessions in master.db."""
 
 import argparse
 import os
@@ -8,12 +8,10 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import questionary
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
-from sqlcipher3 import dbapi2 as sqlcipher_driver
 
 from rekordbox_collection_manager.utils import (
-    DEVICE_LIBRARY_PLUS_KEY,
     MONTH_NAME_TO_INT,
     build_exclude_system_playlists_clause,
     build_track_record,
@@ -22,7 +20,6 @@ from rekordbox_collection_manager.utils import (
     ensure_rekordbox_not_running,
     extract_date_from_name,
     extract_year_month_from_name_or_date,
-    get_default_master_db_path,
     get_rekordbox_timestamp,
     is_rekordbox_running,
     natural_sort_key,
@@ -279,9 +276,9 @@ def ensure_djmd_history_folders(
 
 
 def fetch_history_records(
-    engine: Engine, table_format: str, include_deleted: bool = False
+    engine: Engine, include_deleted: bool = False
 ) -> List[Dict[str, Any]]:
-    """Fetch history items from either djmdHistory or history table.
+    """Fetch history items from the djmdHistory table in master.db.
 
     If include_deleted is False (default), only active items are returned.
     If include_deleted is True, both active and soft-deleted items are returned,
@@ -289,58 +286,39 @@ def fetch_history_records(
     """
     records = []
     with engine.connect() as conn:
-        if table_format == "djmdHistory":
-            cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdHistory);").fetchall()}
-            has_parent = "ParentID" in cols
-            has_del = "rb_local_deleted" in cols
-            del_filter = (
-                "AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)"
-                if (has_del and not include_deleted)
-                else ""
-            )
-            query = f"""
-                SELECT ID, Name, DateCreated, Attribute,
-                       {("ParentID" if has_parent else "NULL")} AS ParentID,
-                       {("COALESCE(rb_local_deleted, 0)" if has_del else "0")} AS is_deleted
-                FROM djmdHistory 
-                WHERE (Attribute = 0 OR Attribute IS NULL) {del_filter}
-                ORDER BY rowid DESC;
-            """
-            rows = conn.execute(text(query)).mappings().fetchall()
-            for r in rows:
-                records.append({
-                    "id": str(r["ID"]),
-                    "name": r["Name"] or "(Untitled)",
-                    "date": r["DateCreated"] or "",
-                    "parent_id": str(r["ParentID"]) if r.get("ParentID") is not None else None,
-                    "table": "djmdHistory",
-                    "is_deleted": bool(r["is_deleted"]),
-                })
-        elif table_format == "history":
-            cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(history);").fetchall()}
-            has_del = "rb_local_deleted" in cols
-            del_filter = (
-                "AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)"
-                if (has_del and not include_deleted)
-                else ""
-            )
-            query = f"""
-                SELECT history_id, name, attribute,
-                       {("COALESCE(rb_local_deleted, 0)" if has_del else "0")} AS is_deleted
-                FROM history 
-                WHERE (attribute = 0 OR attribute IS NULL) {del_filter}
-                ORDER BY history_id DESC;
-            """
-            rows = conn.execute(text(query)).mappings().fetchall()
-            for r in rows:
-                records.append({
-                    "id": str(r["history_id"]),
-                    "name": r["name"] or "(Untitled)",
-                    "date": "",
-                    "parent_id": None,
-                    "table": "history",
-                    "is_deleted": bool(r["is_deleted"]),
-                })
+        tables = {
+            r[0]
+            for r in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table';").fetchall()
+        }
+        if "djmdHistory" not in tables:
+            return records
+
+        cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdHistory);").fetchall()}
+        has_parent = "ParentID" in cols
+        has_del = "rb_local_deleted" in cols
+        del_filter = (
+            "AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)"
+            if (has_del and not include_deleted)
+            else ""
+        )
+        query = f"""
+            SELECT ID, Name, DateCreated, Attribute,
+                   {("ParentID" if has_parent else "NULL")} AS ParentID,
+                   {("COALESCE(rb_local_deleted, 0)" if has_del else "0")} AS is_deleted
+            FROM djmdHistory 
+            WHERE (Attribute = 0 OR Attribute IS NULL) {del_filter}
+            ORDER BY rowid DESC;
+        """
+        rows = conn.execute(text(query)).mappings().fetchall()
+        for r in rows:
+            records.append({
+                "id": str(r["ID"]),
+                "name": r["Name"] or "(Untitled)",
+                "date": r["DateCreated"] or "",
+                "parent_id": str(r["ParentID"]) if r.get("ParentID") is not None else None,
+                "table": "djmdHistory",
+                "is_deleted": bool(r["is_deleted"]),
+            })
     return records
 
 
@@ -480,69 +458,6 @@ def soft_delete_history_session(engine: Engine, history_id: str) -> bool:
 
             return True
 
-        elif "history" in existing_tables:
-            cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(history);").fetchall()}
-            if "rb_local_deleted" not in cols:
-                return False
-
-            h_row = conn.execute(
-                text(f"SELECT history_id{', rb_local_deleted' if 'rb_local_deleted' in cols else ''} FROM history WHERE history_id = :hid;"),
-                {"hid": history_id},
-            ).mappings().fetchone()
-            if not h_row:
-                return False
-
-            if "rb_local_deleted" in cols and h_row.get("rb_local_deleted") == 1:
-                return True
-
-            usb_played_tracks: List[Tuple[str, int]] = []
-            if "songHistory" in existing_tables:
-                sh_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(songHistory);").fetchall()}
-                sh_filter = "AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)" if "rb_local_deleted" in sh_cols else ""
-                pt_rows = conn.execute(
-                    text(f"""
-                        SELECT content_id, COUNT(*) AS play_count
-                        FROM songHistory
-                        WHERE history_id = :hid
-                          {sh_filter}
-                          AND content_id IS NOT NULL
-                        GROUP BY content_id;
-                    """),
-                    {"hid": history_id},
-                ).fetchall()
-                usb_played_tracks = [(str(r[0]), int(r[1])) for r in pt_rows if r[0]]
-
-            if "rb_local_deleted" in cols:
-                conn.execute(
-                    text("UPDATE history SET rb_local_deleted = 1 WHERE history_id = :hid;"),
-                    {"hid": history_id},
-                )
-            if "songHistory" in existing_tables:
-                sh_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(songHistory);").fetchall()}
-                if "rb_local_deleted" in sh_cols:
-                    conn.execute(
-                        text("UPDATE songHistory SET rb_local_deleted = 1 WHERE history_id = :hid;"),
-                        {"hid": history_id},
-                    )
-
-            if "content" in existing_tables and usb_played_tracks:
-                c_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(content);").fetchall()}
-                play_col = "DJPlayCount" if "DJPlayCount" in c_cols else ("PlayCount" if "PlayCount" in c_cols else None)
-                id_col = "ID" if "ID" in c_cols else ("content_id" if "content_id" in c_cols else None)
-                if play_col and id_col:
-                    has_c_updated = "updated_at" in c_cols
-                    c_updates = [f"{play_col} = MAX(0, COALESCE({play_col}, 0) - :play_cnt)"]
-                    if has_c_updated:
-                        c_updates.append("updated_at = :now")
-                    update_c_sql = f"UPDATE content SET {', '.join(c_updates)} WHERE {id_col} = :cid;"
-                    for cid, cnt in usb_played_tracks:
-                        params = {"play_cnt": cnt, "cid": cid}
-                        if has_c_updated:
-                            params["now"] = now_utc
-                        conn.execute(text(update_c_sql), params)
-
-            return True
-
     return False
 
 
@@ -664,69 +579,6 @@ def restore_history_session(engine: Engine, history_id: str) -> bool:
 
             restored = True
 
-        elif "history" in existing_tables:
-            cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(history);").fetchall()}
-            if "rb_local_deleted" not in cols:
-                return False
-
-            h_row = conn.execute(
-                text(f"SELECT history_id{', rb_local_deleted' if 'rb_local_deleted' in cols else ''} FROM history WHERE history_id = :hid;"),
-                {"hid": history_id},
-            ).mappings().fetchone()
-            if not h_row:
-                return False
-
-            if "rb_local_deleted" in cols and h_row.get("rb_local_deleted") == 0:
-                return True
-
-            usb_tracks_to_restore: List[Tuple[str, int]] = []
-            if "songHistory" in existing_tables:
-                sh_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(songHistory);").fetchall()}
-                sh_filter = "AND rb_local_deleted = 1" if "rb_local_deleted" in sh_cols else ""
-                pt_rows = conn.execute(
-                    text(f"""
-                        SELECT content_id, COUNT(*) AS play_count
-                        FROM songHistory
-                        WHERE history_id = :hid
-                          {sh_filter}
-                          AND content_id IS NOT NULL
-                        GROUP BY content_id;
-                    """),
-                    {"hid": history_id},
-                ).fetchall()
-                usb_tracks_to_restore = [(str(r[0]), int(r[1])) for r in pt_rows if r[0]]
-
-            if "rb_local_deleted" in cols:
-                conn.execute(
-                    text("UPDATE history SET rb_local_deleted = 0 WHERE history_id = :hid;"),
-                    {"hid": history_id},
-                )
-            if "songHistory" in existing_tables:
-                sh_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(songHistory);").fetchall()}
-                if "rb_local_deleted" in sh_cols:
-                    conn.execute(
-                        text("UPDATE songHistory SET rb_local_deleted = 0 WHERE history_id = :hid;"),
-                        {"hid": history_id},
-                    )
-
-            if "content" in existing_tables and usb_tracks_to_restore:
-                c_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(content);").fetchall()}
-                play_col = "DJPlayCount" if "DJPlayCount" in c_cols else ("PlayCount" if "PlayCount" in c_cols else None)
-                id_col = "ID" if "ID" in c_cols else ("content_id" if "content_id" in c_cols else None)
-                if play_col and id_col:
-                    has_c_updated = "updated_at" in c_cols
-                    c_updates = [f"{play_col} = COALESCE({play_col}, 0) + :play_cnt"]
-                    if has_c_updated:
-                        c_updates.append("updated_at = :now")
-                    update_c_sql = f"UPDATE content SET {', '.join(c_updates)} WHERE {id_col} = :cid;"
-                    for cid, cnt in usb_tracks_to_restore:
-                        params = {"play_cnt": cnt, "cid": cid}
-                        if has_c_updated:
-                            params["now"] = now_utc
-                        conn.execute(text(update_c_sql), params)
-
-            restored = True
-
     if restored:
         try:
             realign_history_order(engine)
@@ -769,20 +621,6 @@ def fetch_session_tracks(engine: Engine, history_id: str) -> Dict[str, Any]:
                 session_info["date"] = h_row["DateCreated"] or ""
                 if has_parent and h_row.get("ParentID") is not None:
                     session_info["parent_id"] = str(h_row["ParentID"])
-                if has_del and h_row.get("rb_local_deleted") == 1:
-                    is_session_deleted = True
-                session_info["is_deleted"] = is_session_deleted
-        elif "history" in existing_tables:
-            h_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(history);").fetchall()}
-            has_del = "rb_local_deleted" in h_cols
-            select_del = ", rb_local_deleted" if has_del else ""
-            h_row = conn.execute(
-                text(f"SELECT history_id, name{select_del} FROM history WHERE history_id = :hid;"),
-                {"hid": history_id},
-            ).mappings().fetchone()
-            if h_row:
-                session_info["id"] = str(h_row["history_id"])
-                session_info["name"] = h_row["name"] or "(Untitled)"
                 if has_del and h_row.get("rb_local_deleted") == 1:
                     is_session_deleted = True
                 session_info["is_deleted"] = is_session_deleted
@@ -990,7 +828,7 @@ def fetch_session_tracks(engine: Engine, history_id: str) -> Dict[str, Any]:
 def fetch_track_history_plays(engine: Engine, content_id: str) -> List[Dict[str, Any]]:
     """Fetch all history sessions in which a specific track was played.
 
-    Queries djmdSongHistory joined with djmdHistory (or generic history table),
+    Queries djmdSongHistory joined with djmdHistory,
     returning chronological records with track set order (TrackNo), playback timestamp,
     session name, parsed date, location (@ Location), and co-DJs (w Artists).
     """
@@ -1077,38 +915,6 @@ def fetch_track_history_plays(engine: Engine, content_id: str) -> List[Dict[str,
                         else None
                     ),
                 })
-        elif "history_songs" in existing_tables and "history" in existing_tables:
-            try:
-                query = """
-                    SELECT hs.history_id, hs.track_no, h.name, h.date
-                    FROM history_songs hs
-                    JOIN history h ON hs.history_id = h.history_id
-                    WHERE hs.content_id = :content_id
-                    ORDER BY h.date DESC;
-                """
-                rows = (
-                    conn.execute(text(query), {"content_id": str(content_id)})
-                    .mappings()
-                    .fetchall()
-                )
-                for r in rows:
-                    raw_name = r.get("name") or "(Untitled Session)"
-                    session_title, location, played_with = parse_history_name(raw_name)
-                    history_plays.append({
-                        "song_history_id": "",
-                        "history_id": str(r.get("history_id") or ""),
-                        "track_no": int(r.get("track_no") or 0),
-                        "played_at": str(r.get("date") or ""),
-                        "played_time": "",
-                        "history_name": raw_name,
-                        "session_title": session_title,
-                        "session_date": str(r.get("date") or ""),
-                        "location": location,
-                        "played_with": played_with,
-                        "parent_id": None,
-                    })
-            except Exception:
-                pass
 
     return history_plays
 
@@ -1119,22 +925,78 @@ def update_history_record(
     new_name: str,
     new_date: Optional[str] = None,
 ) -> Optional[str]:
-    """Update a history entry in place in the database.
+    """Update a history entry in place in djmdHistory.
 
-    For djmdHistory, ensures target Year/Month folders exist and automatically
-    updates ParentID to the correct month folder.
-    Returns the target ParentID if updated, or None.
+    Ensures target Year/Month folders exist and automatically updates ParentID
+    to the correct month folder. Returns the target ParentID if updated, or None.
     """
     target_parent_id: Optional[str] = None
     now_utc = get_rekordbox_timestamp()
 
     with engine.begin() as conn:
-        if record["table"] == "djmdHistory":
-            cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdHistory);").fetchall()}
+        cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdHistory);").fetchall()}
+
+        curr_date = new_date if new_date is not None else record.get("date")
+        y, m = extract_year_month_from_name_or_date(new_name, curr_date)
+
+        date_for_folder = curr_date or (f"{y:04d}-{m:02d}-01" if y and m else None)
+        if y and m and "ParentID" in cols:
+            target_parent_id = ensure_djmd_history_folders(conn, y, m, date_for_folder, cols)
+
+        set_clauses = ["Name = :name"]
+        params: Dict[str, Any] = {"name": new_name, "id": record["id"]}
+
+        if new_date is not None:
+            set_clauses.append("DateCreated = :date")
+            params["date"] = new_date
+
+        if target_parent_id and "ParentID" in cols:
+            set_clauses.append("ParentID = :parent_id")
+            params["parent_id"] = target_parent_id
+
+        if "updated_at" in cols:
+            set_clauses.append("updated_at = :updated_at")
+            params["updated_at"] = now_utc
+
+        sql = f"UPDATE djmdHistory SET {', '.join(set_clauses)} WHERE ID = :id"
+        conn.execute(text(sql), params)
+
+    realign_history_order(engine)
+
+    return target_parent_id
+
+
+def batch_update_history_records(
+    engine: Engine,
+    updates: List[Dict[str, Any]],
+    auto_realign: bool = True,
+) -> Dict[str, Any]:
+    """Batch update multiple history entries in a single atomic transaction.
+
+    Each item in `updates` is a dict with:
+      - 'record': Dict with 'id', 'date', etc.
+      - 'new_name': str
+      - 'new_date': Optional[str] (optional)
+
+    Returns dict with stats: {'updated_count': int, 'realign_stats': Dict[str, int]}.
+    """
+    stats = {"updated_count": 0, "realign_stats": {}}
+    if not updates:
+        return stats
+
+    now_utc = get_rekordbox_timestamp()
+
+    with engine.begin() as conn:
+        cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdHistory);").fetchall()}
+        for item in updates:
+            record = item["record"]
+            new_name = item["new_name"]
+            new_date = item.get("new_date")
 
             curr_date = new_date if new_date is not None else record.get("date")
             y, m = extract_year_month_from_name_or_date(new_name, curr_date)
 
+            target_parent_id = None
             date_for_folder = curr_date or (f"{y:04d}-{m:02d}-01" if y and m else None)
             if y and m and "ParentID" in cols:
                 target_parent_id = ensure_djmd_history_folders(conn, y, m, date_for_folder, cols)
@@ -1156,86 +1018,9 @@ def update_history_record(
 
             sql = f"UPDATE djmdHistory SET {', '.join(set_clauses)} WHERE ID = :id"
             conn.execute(text(sql), params)
+            stats["updated_count"] += 1
 
-        elif record["table"] == "history":
-            conn.execute(
-                text("UPDATE history SET name = :name WHERE history_id = :id"),
-                {"name": new_name, "id": int(record["id"])},
-            )
-
-    if record["table"] == "djmdHistory":
-        realign_history_order(engine)
-
-    return target_parent_id
-
-
-def batch_update_history_records(
-    engine: Engine,
-    updates: List[Dict[str, Any]],
-    auto_realign: bool = True,
-) -> Dict[str, Any]:
-    """Batch update multiple history entries in a single atomic transaction.
-
-    Each item in `updates` is a dict with:
-      - 'record': Dict with 'id', 'table', 'date', etc.
-      - 'new_name': str
-      - 'new_date': Optional[str] (optional)
-
-    Returns dict with stats: {'updated_count': int, 'realign_stats': Dict[str, int]}.
-    """
-    stats = {"updated_count": 0, "realign_stats": {}}
-    if not updates:
-        return stats
-
-    now_utc = get_rekordbox_timestamp()
-    has_djmd = False
-
-    with engine.begin() as conn:
-        for item in updates:
-            record = item["record"]
-            new_name = item["new_name"]
-            new_date = item.get("new_date")
-            table = record.get("table", "djmdHistory")
-
-            if table == "djmdHistory":
-                has_djmd = True
-                cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdHistory);").fetchall()}
-
-                curr_date = new_date if new_date is not None else record.get("date")
-                y, m = extract_year_month_from_name_or_date(new_name, curr_date)
-
-                target_parent_id = None
-                date_for_folder = curr_date or (f"{y:04d}-{m:02d}-01" if y and m else None)
-                if y and m and "ParentID" in cols:
-                    target_parent_id = ensure_djmd_history_folders(conn, y, m, date_for_folder, cols)
-
-                set_clauses = ["Name = :name"]
-                params: Dict[str, Any] = {"name": new_name, "id": record["id"]}
-
-                if new_date is not None:
-                    set_clauses.append("DateCreated = :date")
-                    params["date"] = new_date
-
-                if target_parent_id and "ParentID" in cols:
-                    set_clauses.append("ParentID = :parent_id")
-                    params["parent_id"] = target_parent_id
-
-                if "updated_at" in cols:
-                    set_clauses.append("updated_at = :updated_at")
-                    params["updated_at"] = now_utc
-
-                sql = f"UPDATE djmdHistory SET {', '.join(set_clauses)} WHERE ID = :id"
-                conn.execute(text(sql), params)
-                stats["updated_count"] += 1
-
-            elif table == "history":
-                conn.execute(
-                    text("UPDATE history SET name = :name WHERE history_id = :id"),
-                    {"name": new_name, "id": int(record["id"])},
-                )
-                stats["updated_count"] += 1
-
-    if has_djmd and auto_realign:
+    if auto_realign:
         stats["realign_stats"] = realign_history_order(engine)
 
     return stats
@@ -1244,13 +1029,13 @@ def batch_update_history_records(
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
-        description="Interactive Rekordbox history renamer for master.db and USB exportLibrary.db.",
+        description="Interactive Rekordbox history renamer for master.db.",
     )
     parser.add_argument(
         "db_path",
         nargs="?",
         default=None,
-        help="Path to Rekordbox database (e.g. master.db or exportLibrary.db).",
+        help="Path to Rekordbox master.db database.",
     )
     parser.add_argument(
         "-d",
@@ -1279,31 +1064,13 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
 
 
 
-def run_interactive_session(engine: Engine, table_format: str, db_path: str) -> None:
+def run_interactive_session(engine: Engine, db_path: str) -> None:
     """Run interactive history selector and editor."""
     while True:
-        records = fetch_history_records(engine, table_format)
+        records = fetch_history_records(engine)
 
         if not records:
             print(f"ℹ️  No history sessions found in '{os.path.basename(db_path)}'.")
-
-            # If user opened an exportLibrary.db with 0 histories, offer master.db if available
-            master_path = get_default_master_db_path()
-            if master_path and os.path.abspath(master_path) != os.path.abspath(db_path):
-                switch = questionary.confirm(
-                    f"Would you like to open your local Rekordbox master.db instead?\n({master_path})",
-                    default=True,
-                ).ask()
-                if switch:
-                    try:
-                        new_engine, new_format = open_database(master_path)
-                        engine = new_engine
-                        table_format = new_format
-                        db_path = master_path
-                        print(f"\nOpened master.db: {master_path}")
-                        continue
-                    except Exception as e:
-                        print(f"❌ Could not open master.db: {e}")
             return
 
         choices = []
@@ -1323,13 +1090,12 @@ def run_interactive_session(engine: Engine, table_format: str, db_path: str) -> 
             choices.append(questionary.Choice(title=title, value=r["id"]))
 
         choices.append(questionary.Separator())
-        if table_format == "djmdHistory":
-            choices.append(
-                questionary.Choice(
-                    title="🔄 Realign & sort all history folders & sessions (months & days)",
-                    value="__REALIGN__",
-                )
+        choices.append(
+            questionary.Choice(
+                title="🔄 Realign & sort all history folders & sessions (months & days)",
+                value="__REALIGN__",
             )
+        )
         choices.append(questionary.Choice(title="✕ Cancel / Exit", value="__CANCEL__"))
 
         print("\n\n")  # Spacing to ensure prompt clears IDE terminal hover/sticky header
@@ -1406,8 +1172,7 @@ def run_interactive_session(engine: Engine, table_format: str, db_path: str) -> 
         target_y, target_m = extract_year_month_from_name_or_date(new_name, current_date)
         expected_parent = f"{target_y}{target_m:02d}" if target_y and target_m else None
         if (
-            selected_rec["table"] == "djmdHistory"
-            and selected_rec.get("parent_id")
+            selected_rec.get("parent_id")
             and expected_parent
             and selected_rec["parent_id"] != expected_parent
         ):
@@ -1446,28 +1211,25 @@ def main(argv: Optional[List[str]] = None) -> None:
     """Main CLI entrypoint."""
     args = parse_args(argv)
     ensure_rekordbox_not_running(force=getattr(args, "force", False))
-    db_path = resolve_db_path(args)
 
-    print(f"Opening Rekordbox database: {db_path} ...")
     try:
-        engine, table_format = open_database(db_path)
+        db_path = resolve_db_path(args)
+        print(f"Opening Rekordbox database: {db_path} ...")
+        engine = open_database(db_path)
     except Exception as e:
         print(f"❌ Error opening database: {e}")
         sys.exit(1)
 
     if getattr(args, "realign", False):
-        if table_format == "djmdHistory":
-            print(f"Realigning history order in '{os.path.basename(db_path)}'...")
-            stats = realign_history_order(engine)
-            print(
-                f"✅ Success! Aligned {stats['updated_rows']} entries across {stats['parents_processed']} folders."
-            )
-        else:
-            print("ℹ️  Realigning Seq is only supported for databases with djmdHistory.")
+        print(f"Realigning history order in '{os.path.basename(db_path)}'...")
+        stats = realign_history_order(engine)
+        print(
+            f"✅ Success! Aligned {stats['updated_rows']} entries across {stats['parents_processed']} folders."
+        )
         return
 
     try:
-        run_interactive_session(engine, table_format, db_path)
+        run_interactive_session(engine, db_path)
     except KeyboardInterrupt:
         print("\nOperation cancelled by user.")
     finally:

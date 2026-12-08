@@ -1283,7 +1283,7 @@ def run_sync_cycle(
     created_engine = False
     if engine is None:
         try:
-            engine, _ = open_database(resolved_db_path)
+            engine = open_database(resolved_db_path)
             created_engine = True
         except Exception as e:
             logger.error("Failed to open master.db: %s", e)

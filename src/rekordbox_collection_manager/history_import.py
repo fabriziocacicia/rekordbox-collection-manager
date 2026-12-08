@@ -234,7 +234,7 @@ def analyze_external_history_db(
     external_db_path: str,
 ) -> ExternalHistoryAnalysis:
     """Analyze an external database and compare all history sessions against the current DB."""
-    ext_engine, ext_fmt = open_database(external_db_path)
+    ext_engine = open_database(external_db_path)
 
     analysis = ExternalHistoryAnalysis(
         external_db_path=external_db_path,

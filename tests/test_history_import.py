@@ -286,7 +286,7 @@ class TestHistoryImport(unittest.TestCase):
                 VALUES ('h_ext_3', 'HISTORY 2026-05-01', '2026-05-01 20:00:00', 0, '202605');
             """))
 
-        mock_open_db.return_value = (ext_engine, "djmdHistory")
+        mock_open_db.return_value = ext_engine
 
         analysis = analyze_external_history_db(self.cur_engine, "/fake/path/old_master.db")
 
@@ -422,6 +422,15 @@ class TestHistoryImport(unittest.TestCase):
                 "SELECT Title FROM djmdContent WHERE Title = 'Rare Gem';"
             ).fetchone()
             self.assertIsNotNone(pl)
+
+    def test_analyze_external_history_db_rejects_export_library(self):
+        from rekordbox_collection_manager.utils import UnsupportedDatabaseError
+
+        with self.assertRaises(UnsupportedDatabaseError):
+            analyze_external_history_db(
+                self.cur_engine,
+                "/Volumes/USB/PIONEER/rekordbox/exportLibrary.db",
+            )
 
 
 if __name__ == "__main__":
