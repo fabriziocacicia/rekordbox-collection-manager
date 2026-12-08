@@ -180,7 +180,6 @@ def test_main_window_sync_triggers(tmp_path):
                 path=str(fake_db),
                 history_records=[],
                 total_tracks=10,
-                table_format="djmdSongHistory",
             )
             assert window._initial_sync_done is True
             mock_trigger.assert_called_once_with(background=True, create_backup=True)

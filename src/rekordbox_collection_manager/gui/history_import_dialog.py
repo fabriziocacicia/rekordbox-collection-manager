@@ -82,7 +82,12 @@ from rekordbox_collection_manager.history_import import (
     fetch_current_session_tracks,
     fetch_external_session_tracks,
 )
-from rekordbox_collection_manager.utils import format_file_size, is_rekordbox_running, open_database
+from rekordbox_collection_manager.utils import (
+    format_file_size,
+    is_export_library_path,
+    is_rekordbox_running,
+    open_database,
+)
 
 
 class DropZoneWidget(QFrame):
@@ -582,6 +587,15 @@ class HistoryImportDialog(QDialog):
             self._load_external_file(file_path)
 
     def _load_external_file(self, file_path: str) -> None:
+        if is_export_library_path(file_path):
+            QMessageBox.warning(
+                self,
+                "Database Non Supportato",
+                "I database USB export (exportLibrary.db / OneLibrary) non sono supportati.\n\n"
+                "Seleziona un file master.db di Rekordbox.",
+            )
+            return
+
         if not os.path.isfile(file_path):
             QMessageBox.warning(self, "File Non Valido", f"Il percorso specificato non esiste:\n{file_path}")
             return
@@ -623,7 +637,7 @@ class HistoryImportDialog(QDialog):
             )
 
         # Also open external engine for fetching tracks
-        self.external_engine, _ = open_database(self.external_db_path)
+        self.external_engine = open_database(self.external_db_path)
 
         # Build current track index once in memory
         if not self.current_track_index:

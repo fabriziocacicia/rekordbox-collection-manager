@@ -357,7 +357,7 @@ class TestUnboundPlaylistBackend(unittest.TestCase):
         from rekordbox_collection_manager.unbound_playlist import UNBOUND_PLAYLIST_NAME
 
         _app = QApplication.instance() or QApplication([])
-        mock_open.return_value = (self.engine, None)
+        mock_open.return_value = self.engine
 
         loader = DatabaseLoaderWorker(db_path="/tmp/fake_master.db")
         loader.run()

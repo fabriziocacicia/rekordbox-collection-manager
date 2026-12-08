@@ -24,7 +24,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         "--db-path",
         dest="db_path",
         default=None,
-        help="Optional path to master.db or exportLibrary.db",
+        help="Optional path to Rekordbox master.db",
     )
     return parser.parse_args(argv)
 

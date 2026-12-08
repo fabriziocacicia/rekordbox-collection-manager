@@ -156,7 +156,7 @@ class TestHistoryGUI(unittest.TestCase):
         )
 
         with patch("rekordbox_collection_manager.gui.history_import_dialog.open_database") as mock_open:
-            mock_open.return_value = (create_engine("sqlite:///:memory:"), "djmdHistory")
+            mock_open.return_value = create_engine("sqlite:///:memory:")
             dlg._on_analysis_success(analysis)
 
         self.assertFalse(dlg.overview_container.isHidden())
@@ -223,7 +223,7 @@ class TestHistoryGUI(unittest.TestCase):
             counts={"to_merge": 2, "in_trash": 0, "new": 0, "identical": 0},
         )
         with patch("rekordbox_collection_manager.gui.history_import_dialog.open_database") as mock_open:
-            mock_open.return_value = (create_engine("sqlite:///:memory:"), "djmdHistory")
+            mock_open.return_value = create_engine("sqlite:///:memory:")
             dlg._on_analysis_success(analysis)
 
         dlg.show()
@@ -253,6 +253,23 @@ class TestHistoryGUI(unittest.TestCase):
         self.assertFalse(dlg.btn_execute.isEnabled())
 
         dlg.close()
+
+    def test_history_import_dialog_rejects_export_library(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        dlg = HistoryImportDialog(
+            current_engine=self.cur_engine,
+            current_db_path=":memory:",
+        )
+        try:
+            with patch.object(QMessageBox, "warning") as mock_warn, \
+                 patch("rekordbox_collection_manager.gui.history_import_dialog.ExternalHistoryAnalyzeWorker") as mock_worker:
+                dlg._load_external_file("/Volumes/USB/PIONEER/rekordbox/exportLibrary.db")
+
+            mock_warn.assert_called_once()
+            mock_worker.assert_not_called()
+        finally:
+            dlg.close()
 
     def test_track_search_dialog(self):
         from rekordbox_collection_manager.gui.track_search_dialog import TrackSearchDialog
