@@ -4,7 +4,6 @@ Provides methods to query tag categories (filtering by Genre and Style),
 hierarchies, track counts, and retrieve track lists for individual tags with full metadata.
 """
 
-import random
 from typing import Any, Dict, List, Optional, Set, Tuple
 import uuid
 from sqlalchemy import text
@@ -15,6 +14,7 @@ from rekordbox_collection_manager.utils import (
     build_exclude_streaming_clause,
     build_exclude_system_playlists_clause,
     build_track_record,
+    generate_rekordbox_int32_id,
     get_rekordbox_timestamp,
     resolve_tag_matching_ids,
 )
@@ -840,18 +840,7 @@ def create_tag(
                 raise ValueError(f"A tag named '{existing_name}' already exists.")
 
         # 3. Generate unique numeric 32-bit positive integer string ID
-        while True:
-            candidate_id = str(random.randint(100_000_000, 2_147_483_647))
-            matching_ids = _resolve_tag_matching_ids(candidate_id) or [candidate_id]
-            m_placeholders = ", ".join(f":mid_{i}" for i in range(len(matching_ids)))
-            m_params = {f"mid_{i}": mid for i, mid in enumerate(matching_ids)}
-            exists_id = conn.execute(
-                text(f"SELECT 1 FROM djmdMyTag WHERE ID IN ({m_placeholders}) LIMIT 1;"),
-                m_params,
-            ).fetchone()
-            if not exists_id:
-                new_id = candidate_id
-                break
+        new_id = generate_rekordbox_int32_id(conn, "djmdMyTag")
 
         new_uuid = str(uuid.uuid4())
         record_data = {

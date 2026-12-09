@@ -28,6 +28,7 @@ from rekordbox_collection_manager.utils import (
     ensure_rekordbox_not_running,
     extract_embedded_artwork,
     format_duration,
+    generate_rekordbox_int32_id,
     get_rekordbox_timestamp,
     install_rekordbox_artwork,
     is_rekordbox_running,
@@ -633,20 +634,8 @@ def fetch_track_full_info(engine: Engine, content_id: str) -> Dict[str, Any]:
 
 
 def _generate_unused_numeric_id(conn: Any, table_name: str, id_col: str = "ID") -> str:
-    """Generate a random unused numeric ID (28-bit unsigned integer) matching Rekordbox convention."""
-    for _ in range(1000000):
-        buf = secrets.token_bytes(4)
-        num = ((buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) | buf[3]) >> 4
-        if num < 100:
-            continue
-        id_str = str(num)
-        exists = conn.execute(
-            text(f"SELECT 1 FROM {table_name} WHERE {id_col} = :id LIMIT 1;"),
-            {"id": id_str},
-        ).fetchone()
-        if not exists:
-            return id_str
-    raise RuntimeError(f"Could not generate unused numeric ID for {table_name}")
+    """Generate a random unused positive 32-bit numeric ID matching Rekordbox convention."""
+    return generate_rekordbox_int32_id(conn, table_name, id_col=id_col)
 
 
 def _get_next_local_usn(conn: Any) -> Optional[int]:

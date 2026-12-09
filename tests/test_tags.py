@@ -827,18 +827,27 @@ class TestCreateTag(unittest.TestCase):
         self.assertIn("Style", cat_names)
 
     def test_create_tag_success(self):
+        import uuid as uuid_mod
+        from rekordbox_collection_manager.utils import (
+            REKORDBOX_INT32_ID_MAX,
+            REKORDBOX_INT32_ID_MIN,
+            is_valid_rekordbox_numeric_id,
+        )
+
         result = create_tag(self.engine, name="Acid House", parent_id_or_name="Genre")
         self.assertEqual(result["name"], "Acid House")
         self.assertEqual(result["parent_id"], "1")
         self.assertEqual(result["category_name"], "Genre")
         self.assertEqual(result["seq"], 3)  # Active tags in Genre were 2, next is 3
         self.assertFalse(result["reactivated"])
-        self.assertTrue(result["id"].isdigit())
+        self.assertTrue(is_valid_rekordbox_numeric_id(result["id"]))
+        self.assertGreaterEqual(int(result["id"]), REKORDBOX_INT32_ID_MIN)
+        self.assertLessEqual(int(result["id"]), REKORDBOX_INT32_ID_MAX)
 
         # Verify persisted in database
         with self.engine.connect() as conn:
             row = conn.exec_driver_sql(
-                "SELECT ID, Name, ParentID, Seq, Attribute, rb_local_deleted FROM djmdMyTag WHERE ID = :id;",
+                "SELECT ID, Name, ParentID, Seq, Attribute, rb_local_deleted, UUID FROM djmdMyTag WHERE ID = :id;",
                 {"id": result["id"]},
             ).fetchone()
             self.assertIsNotNone(row)
@@ -847,6 +856,7 @@ class TestCreateTag(unittest.TestCase):
             self.assertEqual(row[3], 3)
             self.assertEqual(row[4], 0)  # Attribute 0 = tag
             self.assertEqual(row[5], 0)  # Active
+            self.assertEqual(uuid_mod.UUID(str(row[6])).version, 4)
 
     def test_create_tag_by_category_id(self):
         result = create_tag(self.engine, name="Peak Time", parent_id_or_name="4")

@@ -11,7 +11,6 @@ or network dependencies.
 
 import logging
 import os
-import random
 import uuid
 from typing import Any, Dict, Optional, Set, Tuple
 from sqlalchemy import text
@@ -21,6 +20,7 @@ from rekordbox_collection_manager.backup_restore import create_database_backup
 from rekordbox_collection_manager.utils import (
     build_exclude_streaming_clause,
     build_exclude_system_playlists_clause,
+    generate_rekordbox_int32_id,
     get_default_master_db_path,
     get_rekordbox_timestamp,
     is_rekordbox_running,
@@ -119,15 +119,7 @@ def ensure_unbound_playlist_exists(conn: Connection) -> str:
         return pl_id
 
     # Create new playlist with a positive 32-bit numeric ID (matches Rekordbox djmdPlaylist.ID contract)
-    while True:
-        candidate_id = str(random.randint(100_000_000, 2_147_483_647))
-        exists_id = conn.execute(
-            text("SELECT 1 FROM djmdPlaylist WHERE ID = :cid LIMIT 1;"),
-            {"cid": candidate_id},
-        ).fetchone()
-        if not exists_id:
-            new_id = candidate_id
-            break
+    new_id = generate_rekordbox_int32_id(conn, "djmdPlaylist")
 
     insert_cols = ["ID", "Name", "Attribute", "ParentID", "Seq"]
     insert_vals = [":id", ":name", "0", "'root'", ":seq"]

@@ -570,18 +570,27 @@ class TestCreatePlaylist(unittest.TestCase):
         self.assertEqual(folders[2]["depth"], 2)
 
     def test_create_playlist_success(self):
+        import uuid as uuid_mod
+        from rekordbox_collection_manager.utils import (
+            REKORDBOX_INT32_ID_MAX,
+            REKORDBOX_INT32_ID_MIN,
+            is_valid_rekordbox_numeric_id,
+        )
+
         result = create_playlist(self.engine, name="Peak Techno", parent_id_or_name="root", is_folder=False)
         self.assertEqual(result["name"], "Peak Techno")
         self.assertEqual(result["parent_id"], "root")
         self.assertEqual(result["attribute"], 0)
         self.assertFalse(result["is_folder"])
         self.assertFalse(result["reactivated"])
-        self.assertTrue(result["id"].isdigit())
+        self.assertTrue(is_valid_rekordbox_numeric_id(result["id"]))
+        self.assertGreaterEqual(int(result["id"]), REKORDBOX_INT32_ID_MIN)
+        self.assertLessEqual(int(result["id"]), REKORDBOX_INT32_ID_MAX)
 
         # Verify persisted in database
         with self.engine.connect() as conn:
             row = conn.exec_driver_sql(
-                "SELECT ID, Name, ParentID, Seq, Attribute, rb_local_deleted FROM djmdPlaylist WHERE ID = :id;",
+                "SELECT ID, Name, ParentID, Seq, Attribute, rb_local_deleted, UUID FROM djmdPlaylist WHERE ID = :id;",
                 {"id": result["id"]},
             ).fetchone()
             self.assertIsNotNone(row)
@@ -589,6 +598,7 @@ class TestCreatePlaylist(unittest.TestCase):
             self.assertEqual(row[2], "root")
             self.assertEqual(row[4], 0)  # Attribute 0 = playlist
             self.assertEqual(row[5], 0)  # Active
+            self.assertEqual(uuid_mod.UUID(str(row[6])).version, 4)
 
     def test_create_playlist_folder_success(self):
         result = create_playlist(self.engine, name="Festivals", parent_id_or_name="root", is_folder=True)
