@@ -432,6 +432,318 @@ class TestHistoryImport(unittest.TestCase):
                 "/Volumes/USB/PIONEER/rekordbox/exportLibrary.db",
             )
 
+    def _create_full_schema_engine(self):
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.exec_driver_sql("""
+                CREATE TABLE djmdContent (
+                    ID VARCHAR(255) PRIMARY KEY,
+                    Title VARCHAR(255),
+                    UUID VARCHAR(255),
+                    DJPlayCount INTEGER DEFAULT 0,
+                    rb_data_status INTEGER DEFAULT -1,
+                    rb_local_data_status INTEGER DEFAULT 0,
+                    rb_local_deleted INTEGER DEFAULT 0,
+                    created_at DATETIME,
+                    updated_at DATETIME
+                );
+            """)
+            conn.exec_driver_sql("""
+                CREATE TABLE djmdHistory (
+                    ID VARCHAR(255) PRIMARY KEY,
+                    Name VARCHAR(255),
+                    ParentID VARCHAR(255),
+                    Attribute INTEGER,
+                    DateCreated VARCHAR(255),
+                    UUID VARCHAR(255),
+                    Seq INTEGER,
+                    rb_data_status INTEGER DEFAULT -1,
+                    rb_local_data_status INTEGER DEFAULT 0,
+                    rb_local_deleted INTEGER DEFAULT 0,
+                    rb_local_synced INTEGER DEFAULT 0,
+                    created_at DATETIME,
+                    updated_at DATETIME
+                );
+            """)
+            conn.exec_driver_sql("""
+                CREATE TABLE djmdSongHistory (
+                    ID VARCHAR(255) PRIMARY KEY,
+                    HistoryID VARCHAR(255),
+                    ContentID VARCHAR(255),
+                    TrackNo INTEGER,
+                    UUID VARCHAR(255),
+                    rb_data_status INTEGER DEFAULT -1,
+                    rb_local_data_status INTEGER DEFAULT 0,
+                    rb_local_deleted INTEGER DEFAULT 0,
+                    rb_local_synced INTEGER DEFAULT 0,
+                    created_at DATETIME,
+                    updated_at DATETIME
+                );
+            """)
+        return engine
+
+    def test_create_new_history_session_collision_uses_int32_id_not_uuid(self):
+        import uuid as uuid_mod
+        from rekordbox_collection_manager.utils import (
+            REKORDBOX_INT32_ID_MAX,
+            REKORDBOX_INT32_ID_MIN,
+            is_valid_rekordbox_numeric_id,
+        )
+
+        cur_eng = self._create_full_schema_engine()
+        ext_eng = self._create_full_schema_engine()
+        with cur_eng.begin() as conn:
+            conn.exec_driver_sql("INSERT INTO djmdContent (ID, Title) VALUES ('c1', 'Track 1');")
+            conn.exec_driver_sql("""
+                INSERT INTO djmdHistory (ID, Name, DateCreated, Attribute, ParentID, Seq, rb_local_deleted)
+                VALUES ('500000123', 'HISTORY 2026-01-01', '2026-01-01 20:00:00', 0, '202601', 1, 0);
+            """)
+        with ext_eng.begin() as conn:
+            conn.exec_driver_sql("""
+                INSERT INTO djmdHistory (ID, Name, DateCreated, Attribute, ParentID, Seq, rb_local_deleted)
+                VALUES ('500000123', 'HISTORY 2026-02-14 @ Club', '2026-02-14 22:00:00', 0, '202602', 1, 0);
+            """)
+
+        plan = [
+            {
+                "external_history_id": "500000123",
+                "current_history_id": None,
+                "action": "create_new",
+                "tracks_to_insert": [
+                    TrackDiffItem(
+                        track_no=1,
+                        played_at="2026-02-14 22:05:00",
+                        played_time="22:05:00",
+                        title="Track 1",
+                        artist="Artist",
+                        album="",
+                        duration_sec=300,
+                        duration_str="5:00",
+                        content_id="c1",
+                        matched_content_id="c1",
+                        file_path="",
+                        file_name="t1.aiff",
+                        status="new",
+                        included=True,
+                    )
+                ],
+            }
+        ]
+        stats = execute_history_merge_plan(
+            current_engine=cur_eng,
+            external_engine=ext_eng,
+            plan=plan,
+            db_path=":memory:",
+            create_placeholders=False,
+            backup=False,
+        )
+        self.assertEqual(stats["sessions_created"], 1)
+
+        with cur_eng.connect() as conn:
+            row = conn.exec_driver_sql(
+                "SELECT ID, UUID, rb_data_status FROM djmdHistory WHERE Name = 'HISTORY 2026-02-14 @ Club';"
+            ).fetchone()
+            self.assertIsNotNone(row)
+            new_hid, new_uuid, h_status = str(row[0]), str(row[1]), row[2]
+            self.assertNotEqual(new_hid, "500000123")
+            self.assertTrue(is_valid_rekordbox_numeric_id(new_hid))
+            self.assertGreaterEqual(int(new_hid), REKORDBOX_INT32_ID_MIN)
+            self.assertLessEqual(int(new_hid), REKORDBOX_INT32_ID_MAX)
+            self.assertEqual(uuid_mod.UUID(new_uuid).version, 4)
+            self.assertEqual(h_status, 0)
+
+            sh_row = conn.exec_driver_sql(
+                "SELECT ID, HistoryID, UUID, rb_data_status FROM djmdSongHistory;"
+            ).fetchone()
+            self.assertIsNotNone(sh_row)
+            self.assertEqual(uuid_mod.UUID(str(sh_row[0])).version, 4)
+            self.assertEqual(str(sh_row[1]), new_hid)
+            self.assertEqual(uuid_mod.UUID(str(sh_row[2])).version, 4)
+            self.assertEqual(str(sh_row[0]), str(sh_row[2]))
+            self.assertEqual(sh_row[3], 0)
+
+    def test_placeholder_content_collision_and_non_numeric_id_use_int32_id(self):
+        import uuid as uuid_mod
+        from rekordbox_collection_manager.utils import (
+            REKORDBOX_INT32_ID_MAX,
+            REKORDBOX_INT32_ID_MIN,
+            is_valid_rekordbox_numeric_id,
+        )
+
+        cur_eng = self._create_full_schema_engine()
+        ext_eng = self._create_full_schema_engine()
+        with cur_eng.begin() as conn:
+            conn.exec_driver_sql("INSERT INTO djmdContent (ID, Title) VALUES ('700000456', 'Existing Track');")
+        with ext_eng.begin() as conn:
+            conn.exec_driver_sql("""
+                INSERT INTO djmdHistory (ID, Name, DateCreated, Attribute, ParentID, Seq, rb_local_deleted)
+                VALUES ('legacy-uuid-session', 'HISTORY 2026-03-01', '2026-03-01 21:00:00', 0, '202603', 1, 0);
+            """)
+            conn.exec_driver_sql(
+                "INSERT INTO djmdContent (ID, Title) VALUES ('700000456', 'Placeholder Colliding');"
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO djmdContent (ID, Title) VALUES ('0e5b7510-0788-462c-a3bf-4a61552f4d34', 'Placeholder Legacy UUID');"
+            )
+
+        plan = [
+            {
+                "external_history_id": "legacy-uuid-session",
+                "current_history_id": None,
+                "action": "create_new",
+                "tracks_to_insert": [
+                    TrackDiffItem(
+                        track_no=1,
+                        played_at="2026-03-01 21:05:00",
+                        played_time="21:05:00",
+                        title="Placeholder Colliding",
+                        artist="A",
+                        album="",
+                        duration_sec=200,
+                        duration_str="3:20",
+                        content_id="700000456",
+                        matched_content_id=None,
+                        file_path="",
+                        file_name="p1.aiff",
+                        status="missing_file",
+                        included=True,
+                    ),
+                    TrackDiffItem(
+                        track_no=2,
+                        played_at="2026-03-01 21:10:00",
+                        played_time="21:10:00",
+                        title="Placeholder Legacy UUID",
+                        artist="B",
+                        album="",
+                        duration_sec=210,
+                        duration_str="3:30",
+                        content_id="0e5b7510-0788-462c-a3bf-4a61552f4d34",
+                        matched_content_id=None,
+                        file_path="",
+                        file_name="p2.aiff",
+                        status="missing_file",
+                        included=True,
+                    ),
+                ],
+            }
+        ]
+        stats = execute_history_merge_plan(
+            current_engine=cur_eng,
+            external_engine=ext_eng,
+            plan=plan,
+            db_path=":memory:",
+            create_placeholders=True,
+            backup=False,
+        )
+        self.assertEqual(stats["sessions_created"], 1)
+        self.assertEqual(stats["placeholders_created"], 2)
+
+        with cur_eng.connect() as conn:
+            h_row = conn.exec_driver_sql(
+                "SELECT ID, UUID, rb_data_status FROM djmdHistory WHERE Name = 'HISTORY 2026-03-01';"
+            ).fetchone()
+            self.assertIsNotNone(h_row)
+            hid, huuid, h_status = str(h_row[0]), str(h_row[1]), h_row[2]
+            self.assertNotEqual(hid, "legacy-uuid-session")
+            self.assertTrue(is_valid_rekordbox_numeric_id(hid))
+            self.assertGreaterEqual(int(hid), REKORDBOX_INT32_ID_MIN)
+            self.assertLessEqual(int(hid), REKORDBOX_INT32_ID_MAX)
+            self.assertEqual(uuid_mod.UUID(huuid).version, 4)
+            self.assertEqual(h_status, 0)
+
+            p_rows = conn.exec_driver_sql(
+                "SELECT ID, Title, UUID, rb_data_status FROM djmdContent WHERE ID != '700000456' ORDER BY Title;"
+            ).fetchall()
+            self.assertEqual(len(p_rows), 2)
+            created_cids = set()
+            for cid, _, cuuid, c_status in p_rows:
+                cid_str = str(cid)
+                self.assertNotIn(cid_str, ("700000456", "0e5b7510-0788-462c-a3bf-4a61552f4d34"))
+                self.assertTrue(is_valid_rekordbox_numeric_id(cid_str))
+                self.assertGreaterEqual(int(cid_str), REKORDBOX_INT32_ID_MIN)
+                self.assertLessEqual(int(cid_str), REKORDBOX_INT32_ID_MAX)
+                self.assertEqual(uuid_mod.UUID(str(cuuid)).version, 4)
+                self.assertEqual(c_status, 0)
+                created_cids.add(cid_str)
+            self.assertEqual(len(created_cids), 2)
+
+            sh_rows = conn.exec_driver_sql(
+                "SELECT ID, HistoryID, ContentID, UUID, rb_data_status FROM djmdSongHistory;"
+            ).fetchall()
+            self.assertEqual(len(sh_rows), 2)
+            for sh_id, sh_hid, sh_cid, sh_uuid, sh_status in sh_rows:
+                self.assertEqual(uuid_mod.UUID(str(sh_id)).version, 4)
+                self.assertEqual(str(sh_hid), hid)
+                self.assertIn(str(sh_cid), created_cids)
+                self.assertEqual(uuid_mod.UUID(str(sh_uuid)).version, 4)
+                self.assertEqual(str(sh_id), str(sh_uuid))
+                self.assertEqual(sh_status, 0)
+
+    def test_create_new_history_and_placeholder_preserve_valid_non_colliding_numeric_ids(self):
+        import uuid as uuid_mod
+
+        cur_eng = self._create_full_schema_engine()
+        ext_eng = self._create_full_schema_engine()
+        with ext_eng.begin() as conn:
+            conn.exec_driver_sql("""
+                INSERT INTO djmdHistory (ID, Name, DateCreated, Attribute, ParentID, Seq, rb_local_deleted)
+                VALUES ('3781003514', 'HISTORY 2026-04-01', '2026-04-01 21:00:00', 0, '202604', 1, 0);
+            """)
+            conn.exec_driver_sql(
+                "INSERT INTO djmdContent (ID, Title) VALUES ('3999000111', 'Native Uint32 Track');"
+            )
+
+        plan = [
+            {
+                "external_history_id": "3781003514",
+                "current_history_id": None,
+                "action": "create_new",
+                "tracks_to_insert": [
+                    TrackDiffItem(
+                        track_no=1,
+                        played_at="2026-04-01 21:05:00",
+                        played_time="21:05:00",
+                        title="Native Uint32 Track",
+                        artist="C",
+                        album="",
+                        duration_sec=240,
+                        duration_str="4:00",
+                        content_id="3999000111",
+                        matched_content_id=None,
+                        file_path="",
+                        file_name="u32.aiff",
+                        status="missing_file",
+                        included=True,
+                    )
+                ],
+            }
+        ]
+        stats = execute_history_merge_plan(
+            current_engine=cur_eng,
+            external_engine=ext_eng,
+            plan=plan,
+            db_path=":memory:",
+            create_placeholders=True,
+            backup=False,
+        )
+        self.assertEqual(stats["sessions_created"], 1)
+        self.assertEqual(stats["placeholders_created"], 1)
+
+        with cur_eng.connect() as conn:
+            h_row = conn.exec_driver_sql(
+                "SELECT ID, UUID, rb_data_status FROM djmdHistory WHERE ID = '3781003514';"
+            ).fetchone()
+            self.assertIsNotNone(h_row)
+            self.assertEqual(uuid_mod.UUID(str(h_row[1])).version, 4)
+            self.assertEqual(h_row[2], 0)
+
+            c_row = conn.exec_driver_sql(
+                "SELECT ID, UUID, rb_data_status FROM djmdContent WHERE ID = '3999000111';"
+            ).fetchone()
+            self.assertIsNotNone(c_row)
+            self.assertEqual(uuid_mod.UUID(str(c_row[1])).version, 4)
+            self.assertEqual(c_row[2], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

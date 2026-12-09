@@ -11,7 +11,6 @@ or network dependencies.
 
 import logging
 import os
-import random
 import uuid
 from typing import Any, Dict, Optional, Set, Tuple
 from sqlalchemy import text
@@ -21,6 +20,7 @@ from rekordbox_collection_manager.backup_restore import create_database_backup
 from rekordbox_collection_manager.utils import (
     build_exclude_streaming_clause,
     build_exclude_system_playlists_clause,
+    generate_rekordbox_int32_id,
     get_default_master_db_path,
     get_rekordbox_timestamp,
     is_rekordbox_running,
@@ -104,7 +104,7 @@ def ensure_unbound_playlist_exists(conn: Connection) -> str:
                 update_fields.append("updated_at = :now")
                 params["now"] = now_utc
             if "UUID" in pl_cols:
-                update_fields.append("UUID = COALESCE(UUID, :uuid)")
+                update_fields.append("UUID = COALESCE(NULLIF(TRIM(UUID), ''), :uuid)")
                 params["uuid"] = str(uuid.uuid4())
             if "rb_data_status" in pl_cols:
                 update_fields.append("rb_data_status = 0")
@@ -119,15 +119,7 @@ def ensure_unbound_playlist_exists(conn: Connection) -> str:
         return pl_id
 
     # Create new playlist with a positive 32-bit numeric ID (matches Rekordbox djmdPlaylist.ID contract)
-    while True:
-        candidate_id = str(random.randint(100_000_000, 2_147_483_647))
-        exists_id = conn.execute(
-            text("SELECT 1 FROM djmdPlaylist WHERE ID = :cid LIMIT 1;"),
-            {"cid": candidate_id},
-        ).fetchone()
-        if not exists_id:
-            new_id = candidate_id
-            break
+    new_id = generate_rekordbox_int32_id(conn, "djmdPlaylist")
 
     insert_cols = ["ID", "Name", "Attribute", "ParentID", "Seq"]
     insert_vals = [":id", ":name", "0", "'root'", ":seq"]
@@ -400,6 +392,11 @@ def reconcile_unbound_playlist(
                     sp_id = current_map[cid][0]
                     react_updates = ["rb_local_deleted = 0", "TrackNo = :tno"]
                     params_react: Dict[str, Any] = {"tno": max_track_no, "sp_id": sp_id}
+                    if "UUID" in sp_cols:
+                        react_updates.append("UUID = COALESCE(NULLIF(TRIM(UUID), ''), :uuid)")
+                        params_react["uuid"] = str(uuid.uuid4())
+                    if "rb_data_status" in sp_cols:
+                        react_updates.append("rb_data_status = 0")
                     if "updated_at" in sp_cols:
                         react_updates.append("updated_at = :now")
                         params_react["now"] = now_utc
@@ -426,7 +423,7 @@ def reconcile_unbound_playlist(
                     if "UUID" in sp_cols:
                         insert_cols.append("UUID")
                         insert_vals.append(":uuid")
-                        params_ins["uuid"] = str(uuid.uuid4())
+                        params_ins["uuid"] = new_sp_id
                     if "created_at" in sp_cols:
                         insert_cols.append("created_at")
                         insert_vals.append(":now")

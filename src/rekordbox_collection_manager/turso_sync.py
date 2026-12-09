@@ -8,6 +8,7 @@ and ingesting changelog events from Turso back into master.db.
 import json
 import logging
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
@@ -21,10 +22,13 @@ from rekordbox_collection_manager.utils import (
     UnsupportedDatabaseError,
     build_exclude_streaming_clause,
     build_exclude_system_playlists_clause,
+    generate_rekordbox_int32_id,
     get_default_master_db_path,
     get_rekordbox_timestamp,
     is_rekordbox_running,
+    is_valid_rekordbox_numeric_id,
     open_database,
+    resolve_tag_matching_ids,
     validate_master_db_path,
 )
 
@@ -796,6 +800,27 @@ def export_collection_to_turso(
     return stats
 
 
+_HISTORY_FOLDER_ID_RE = re.compile(r"\A\d{4}(?:\d{2})?\Z")
+
+
+def _is_reserved_history_folder_id(value: str) -> bool:
+    """Return True if value matches Rekordbox's deterministic YYYY or YYYYMM history folder IDs."""
+    return bool(_HISTORY_FOLDER_ID_RE.match(value))
+
+
+def _parse_valid_uuid4(value: Any) -> Optional[str]:
+    """Return canonical lowercase UUIDv4 string if valid, otherwise None."""
+    if not value:
+        return None
+    try:
+        parsed = uuid.UUID(str(value).strip())
+        if parsed.version == 4:
+            return str(parsed)
+    except (ValueError, AttributeError, TypeError):
+        pass
+    return None
+
+
 def apply_changelog_events(engine: Engine, client: TursoHttpClient) -> int:
     """Read pending events from Turso changelog_events and apply them to local master.db."""
     try:
@@ -884,33 +909,82 @@ def apply_changelog_events(engine: Engine, client: TursoHttpClient) -> int:
                         )
 
                 elif action == "ADD_TO_PLAYLIST":
-                    playlist_id = payload.get("playlist_id")
-                    track_id = payload.get("track_id")
+                    raw_pl = payload.get("playlist_id")
+                    raw_tr = payload.get("track_id")
+                    if not raw_pl or not raw_tr:
+                        raise ValueError("Missing 'playlist_id' or 'track_id'")
+                    playlist_id = str(raw_pl).strip()
+                    track_id = str(raw_tr).strip()
                     if not playlist_id or not track_id:
                         raise ValueError("Missing 'playlist_id' or 'track_id'")
 
-                    max_no = conn.exec_driver_sql(
-                        "SELECT MAX(TrackNo) FROM djmdSongPlaylist WHERE PlaylistID = :pl;",
-                        {"pl": playlist_id},
-                    ).scalar() or 0
-                    next_no = max_no + 1
-
-                    max_id = conn.exec_driver_sql("SELECT MAX(CAST(ID AS INTEGER)) FROM djmdSongPlaylist;").scalar() or 0
-                    new_sp_id = str(max_id + 1)
-
-                    conn.exec_driver_sql(
-                        """
-                        INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, created_at, updated_at, rb_local_deleted)
-                        VALUES (:id, :pl, :track, :track_no, :now, :now, 0);
-                        """,
-                        {
-                            "id": new_sp_id,
-                            "pl": playlist_id,
-                            "track": track_id,
-                            "track_no": next_no,
-                            "now": now_str,
-                        },
+                    sp_cols = {
+                        r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdSongPlaylist);").fetchall()
+                    }
+                    has_sp_del = "rb_local_deleted" in sp_cols
+                    order_clause = (
+                        "ORDER BY (CASE WHEN rb_local_deleted = 0 OR rb_local_deleted IS NULL THEN 0 ELSE 1 END) ASC"
+                        if has_sp_del
+                        else ""
                     )
+                    select_cols = "ID, rb_local_deleted" if has_sp_del else "ID"
+                    existing_sp = conn.execute(
+                        text(
+                            f"SELECT {select_cols} FROM djmdSongPlaylist "
+                            f"WHERE PlaylistID = :pl AND ContentID = :track {order_clause} LIMIT 1;"
+                        ),
+                        {"pl": playlist_id, "track": track_id},
+                    ).fetchone()
+
+                    if existing_sp:
+                        if has_sp_del and existing_sp[1] not in (0, None):
+                            react_parts = ["rb_local_deleted = 0"]
+                            react_params: Dict[str, Any] = {"id": str(existing_sp[0])}
+                            if "updated_at" in sp_cols:
+                                react_parts.append("updated_at = :now")
+                                react_params["now"] = now_str
+                            if "rb_data_status" in sp_cols:
+                                react_parts.append("rb_data_status = 0")
+                            if "UUID" in sp_cols:
+                                react_parts.append("UUID = COALESCE(NULLIF(TRIM(UUID), ''), :uuid)")
+                                react_params["uuid"] = str(uuid.uuid4())
+                            if "rb_local_synced" in sp_cols:
+                                react_parts.append("rb_local_synced = 1")
+                            conn.execute(
+                                text(f"UPDATE djmdSongPlaylist SET {', '.join(react_parts)} WHERE ID = :id;"),
+                                react_params,
+                            )
+                    else:
+                        del_filter = (
+                            "AND (rb_local_deleted = 0 OR rb_local_deleted IS NULL)" if has_sp_del else ""
+                        )
+                        max_no = conn.exec_driver_sql(
+                            f"SELECT MAX(TrackNo) FROM djmdSongPlaylist WHERE PlaylistID = :pl {del_filter};",
+                            {"pl": playlist_id},
+                        ).scalar() or 0
+                        next_no = max_no + 1
+
+                        new_sp_id = str(uuid.uuid4())
+                        sp_data = {
+                            "ID": new_sp_id,
+                            "PlaylistID": playlist_id,
+                            "ContentID": track_id,
+                            "TrackNo": next_no,
+                            "UUID": new_sp_id,
+                            "rb_data_status": 0,
+                            "rb_local_data_status": 0,
+                            "rb_local_deleted": 0,
+                            "rb_local_synced": 1,
+                            "created_at": now_str,
+                            "updated_at": now_str,
+                        }
+                        sp_ins_cols = [k for k in sp_data if k in sp_cols and sp_data[k] is not None]
+                        sp_col_names = ", ".join(sp_ins_cols)
+                        sp_placeholders = ", ".join(f":{k}" for k in sp_ins_cols)
+                        conn.execute(
+                            text(f"INSERT INTO djmdSongPlaylist ({sp_col_names}) VALUES ({sp_placeholders});"),
+                            {k: sp_data[k] for k in sp_ins_cols},
+                        )
 
                 elif action == "REMOVE_FROM_PLAYLIST":
                     playlist_id = payload.get("playlist_id")
@@ -928,27 +1002,49 @@ def apply_changelog_events(engine: Engine, client: TursoHttpClient) -> int:
                     )
 
                 elif action == "CREATE_PLAYLIST":
-                    name = payload.get("name")
-                    parent_id = payload.get("parent_id")
+                    raw_name = payload.get("name")
+                    name = str(raw_name).strip() if raw_name is not None else ""
                     if not name:
                         raise ValueError("Missing playlist 'name'")
 
-                    max_id = conn.exec_driver_sql("SELECT MAX(CAST(ID AS INTEGER)) FROM djmdPlaylist;").scalar() or 0
-                    new_pl_id = str(max_id + 1)
-                    max_seq = conn.exec_driver_sql("SELECT MAX(Seq) FROM djmdPlaylist;").scalar() or 0
+                    raw_parent = payload.get("parent_id")
+                    parent_str = str(raw_parent).strip() if raw_parent is not None else ""
+                    if not parent_str or parent_str.lower() in ("root", "root (top-level)"):
+                        parent_id = "root"
+                    elif is_valid_rekordbox_numeric_id(parent_str):
+                        parent_id = parent_str
+                    else:
+                        raise ValueError(f"Invalid parent_id: {raw_parent!r}")
 
-                    conn.exec_driver_sql(
-                        """
-                        INSERT INTO djmdPlaylist (ID, Name, ParentID, Seq, Attribute, created_at, updated_at, rb_local_deleted)
-                        VALUES (:id, :name, :parent, :seq, 0, :now, :now, 0);
-                        """,
-                        {
-                            "id": new_pl_id,
-                            "name": name,
-                            "parent": parent_id,
-                            "seq": max_seq + 1,
-                            "now": now_str,
-                        },
+                    pl_cols = {
+                        r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdPlaylist);").fetchall()
+                    }
+                    new_pl_id = generate_rekordbox_int32_id(conn, "djmdPlaylist")
+                    max_seq = conn.exec_driver_sql(
+                        "SELECT MAX(Seq) FROM djmdPlaylist WHERE ParentID = :parent;",
+                        {"parent": parent_id},
+                    ).scalar() or 0
+
+                    pl_data = {
+                        "ID": new_pl_id,
+                        "Name": name,
+                        "ParentID": parent_id,
+                        "Seq": max_seq + 1,
+                        "Attribute": 0,
+                        "UUID": str(uuid.uuid4()),
+                        "rb_data_status": 0,
+                        "rb_local_data_status": 1,
+                        "rb_local_deleted": 0,
+                        "rb_local_synced": 1,
+                        "created_at": now_str,
+                        "updated_at": now_str,
+                    }
+                    pl_ins_cols = [k for k in pl_data if k in pl_cols and pl_data[k] is not None]
+                    pl_col_names = ", ".join(pl_ins_cols)
+                    pl_placeholders = ", ".join(f":{k}" for k in pl_ins_cols)
+                    conn.execute(
+                        text(f"INSERT INTO djmdPlaylist ({pl_col_names}) VALUES ({pl_placeholders});"),
+                        {k: pl_data[k] for k in pl_ins_cols},
                     )
 
                 elif action == "DELETE_PLAYLIST":
@@ -998,42 +1094,84 @@ def apply_changelog_events(engine: Engine, client: TursoHttpClient) -> int:
                             )
 
                 elif action == "SET_TRACK_TAGS":
-                    track_id = payload.get("track_id")
+                    raw_track = payload.get("track_id")
+                    track_id = str(raw_track).strip() if raw_track is not None else ""
                     tag_ids = list(dict.fromkeys(payload.get("tag_ids", [])))
                     if not track_id:
                         raise ValueError("Missing 'track_id'")
 
-                    conn.exec_driver_sql(
-                        """
-                        UPDATE djmdSongMyTag 
-                        SET rb_local_deleted = 1, updated_at = :now 
-                        WHERE ContentID = :track;
-                        """,
-                        {"track": track_id, "now": now_str},
-                    )
+                    smt_cols = {
+                        r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdSongMyTag);").fetchall()
+                    }
+                    has_smt_del = "rb_local_deleted" in smt_cols
+                    if has_smt_del:
+                        conn.exec_driver_sql(
+                            """
+                            UPDATE djmdSongMyTag 
+                            SET rb_local_deleted = 1, updated_at = :now 
+                            WHERE ContentID = :track;
+                            """,
+                            {"track": track_id, "now": now_str},
+                        )
 
                     for tid in tag_ids:
-                        existing_row = conn.exec_driver_sql(
-                            "SELECT ID FROM djmdSongMyTag WHERE ContentID = :track AND MyTagID = :tag LIMIT 1;",
-                            {"track": track_id, "tag": str(tid)},
+                        matching_tids = resolve_tag_matching_ids(tid) or [str(tid)]
+                        t_placeholders = ", ".join(f":tid_{i}" for i in range(len(matching_tids)))
+                        t_params: Dict[str, Any] = {f"tid_{i}": mid for i, mid in enumerate(matching_tids)}
+                        t_params["track"] = track_id
+                        order_clause = (
+                            "ORDER BY (CASE WHEN rb_local_deleted = 0 OR rb_local_deleted IS NULL THEN 0 ELSE 1 END) ASC"
+                            if has_smt_del
+                            else ""
+                        )
+                        existing_row = conn.execute(
+                            text(
+                                f"SELECT ID FROM djmdSongMyTag "
+                                f"WHERE ContentID = :track AND MyTagID IN ({t_placeholders}) {order_clause} LIMIT 1;"
+                            ),
+                            t_params,
                         ).fetchone()
                         if existing_row:
-                            conn.exec_driver_sql(
-                                "UPDATE djmdSongMyTag SET rb_local_deleted = 0, updated_at = :now WHERE ID = :id;",
-                                {"id": str(existing_row[0]), "now": now_str},
+                            update_parts = ["updated_at = :now"]
+                            if has_smt_del:
+                                update_parts.append("rb_local_deleted = 0")
+                            upd_params: Dict[str, Any] = {"id": str(existing_row[0]), "now": now_str}
+                            if "UUID" in smt_cols:
+                                update_parts.append("UUID = COALESCE(NULLIF(TRIM(UUID), ''), :uuid)")
+                                upd_params["uuid"] = str(uuid.uuid4())
+                            if "rb_data_status" in smt_cols:
+                                update_parts.append("rb_data_status = 0")
+                            if "rb_local_synced" in smt_cols:
+                                update_parts.append("rb_local_synced = 1")
+                            conn.execute(
+                                text(f"UPDATE djmdSongMyTag SET {', '.join(update_parts)} WHERE ID = :id;"),
+                                upd_params,
                             )
                         else:
                             new_id = str(uuid.uuid4())
-                            conn.exec_driver_sql(
-                                """
-                                INSERT INTO djmdSongMyTag (ID, ContentID, MyTagID, created_at, updated_at, rb_local_deleted)
-                                VALUES (:id, :track, :tag, :now, :now, 0);
-                                """,
-                                {"id": new_id, "track": track_id, "tag": str(tid), "now": now_str},
+                            smt_data = {
+                                "ID": new_id,
+                                "ContentID": track_id,
+                                "MyTagID": str(tid),
+                                "UUID": new_id,
+                                "rb_data_status": 0,
+                                "rb_local_data_status": 0,
+                                "rb_local_deleted": 0,
+                                "rb_local_synced": 1,
+                                "created_at": now_str,
+                                "updated_at": now_str,
+                            }
+                            smt_ins_cols = [k for k in smt_data if k in smt_cols and smt_data[k] is not None]
+                            smt_col_names = ", ".join(smt_ins_cols)
+                            smt_placeholders = ", ".join(f":{k}" for k in smt_ins_cols)
+                            conn.execute(
+                                text(f"INSERT INTO djmdSongMyTag ({smt_col_names}) VALUES ({smt_placeholders});"),
+                                {k: smt_data[k] for k in smt_ins_cols},
                             )
 
                 elif action == "CREATE_HISTORY_SESSION":
-                    session_id = payload.get("session_id") or str(uuid.uuid4())
+                    raw_session_id = payload.get("session_id")
+                    valid_uuid4_sid = _parse_valid_uuid4(raw_session_id)
                     session_name = payload.get("session_name")
                     date_created = payload.get("date_created") or now_str
                     increment_play_counts = payload.get("increment_play_counts", True)
@@ -1059,9 +1197,32 @@ def apply_changelog_events(engine: Engine, client: TursoHttpClient) -> int:
                     history_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdHistory);").fetchall()}
                     month_id = ensure_djmd_history_folders(conn, y, m, date_created, history_cols)
 
-                    existing = conn.exec_driver_sql("SELECT ID FROM djmdHistory WHERE ID = :id;", {"id": session_id}).fetchone()
+                    existing = None
+                    reusable_numeric_id: Optional[str] = None
+                    has_attr = "Attribute" in history_cols
+                    session_attr_clause = "AND (Attribute = 0 OR Attribute IS NULL)" if has_attr else ""
+
+                    if valid_uuid4_sid and "UUID" in history_cols:
+                        existing = conn.exec_driver_sql(
+                            f"SELECT ID FROM djmdHistory WHERE lower(UUID) = :u {session_attr_clause} LIMIT 1;",
+                            {"u": valid_uuid4_sid},
+                        ).fetchone()
+                    elif is_valid_rekordbox_numeric_id(raw_session_id):
+                        sid_clean = str(raw_session_id).strip()
+                        if not _is_reserved_history_folder_id(sid_clean):
+                            row = conn.exec_driver_sql(
+                                f"SELECT ID{', Attribute' if has_attr else ''} FROM djmdHistory WHERE ID = :id LIMIT 1;",
+                                {"id": sid_clean},
+                            ).fetchone()
+                            if row is not None:
+                                if not has_attr or row[1] in (0, None):
+                                    existing = row
+                            else:
+                                reusable_numeric_id = sid_clean
+
                     if not existing:
-                        target_id = session_id
+                        target_id = reusable_numeric_id or generate_rekordbox_int32_id(conn, "djmdHistory")
+                        session_uuid = valid_uuid4_sid or str(uuid.uuid4())
                         session_data = {
                             "ID": target_id,
                             "Name": session_name,
@@ -1069,7 +1230,7 @@ def apply_changelog_events(engine: Engine, client: TursoHttpClient) -> int:
                             "Attribute": 0,
                             "DateCreated": date_created,
                             "Seq": 999,
-                            "UUID": str(uuid.uuid4()) if "UUID" in history_cols else None,
+                            "UUID": session_uuid,
                             "rb_data_status": 0,
                             "rb_local_data_status": 0,
                             "rb_local_deleted": 0,
@@ -1084,43 +1245,43 @@ def apply_changelog_events(engine: Engine, client: TursoHttpClient) -> int:
                             text(f"INSERT INTO djmdHistory ({col_names}) VALUES ({placeholders})"),
                             {k: session_data[k] for k in ins_cols},
                         )
-                    else:
-                        target_id = session_id
 
-                    song_history_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdSongHistory);").fetchall()}
-                    content_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdContent);").fetchall()} if "djmdContent" in conn.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table';").fetchall()[0] else set()
-
-                    for t_item in tracks:
-                        track_id = str(t_item.get("track_id"))
-                        track_no = int(t_item.get("track_no", 1))
-                        played_at = t_item.get("played_at") or now_str
-
-                        max_sh_id = conn.exec_driver_sql("SELECT MAX(CAST(ID AS INTEGER)) FROM djmdSongHistory;").scalar() or 0
-                        new_sh_id = str(max_sh_id + 1)
-
-                        sh_data = {
-                            "ID": new_sh_id,
-                            "HistoryID": target_id,
-                            "ContentID": track_id,
-                            "TrackNo": track_no,
-                            "rb_data_status": 0,
-                            "rb_local_deleted": 0,
-                            "created_at": played_at,
-                            "updated_at": now_str,
+                        song_history_cols = {
+                            r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdSongHistory);").fetchall()
                         }
-                        sh_ins_cols = [k for k in sh_data if k in song_history_cols and sh_data[k] is not None]
-                        sh_col_names = ", ".join(sh_ins_cols)
-                        sh_placeholders = ", ".join(f":{k}" for k in sh_ins_cols)
-                        conn.execute(
-                            text(f"INSERT INTO djmdSongHistory ({sh_col_names}) VALUES ({sh_placeholders})"),
-                            {k: sh_data[k] for k in sh_ins_cols},
-                        )
 
-                        if increment_play_counts:
-                            conn.exec_driver_sql(
-                                "UPDATE djmdContent SET DJPlayCount = COALESCE(DJPlayCount, 0) + 1, updated_at = :now WHERE ID = :track_id;",
-                                {"now": now_str, "track_id": track_id},
+                        for t_item in tracks:
+                            track_id = str(t_item.get("track_id"))
+                            track_no = int(t_item.get("track_no", 1))
+                            played_at = t_item.get("played_at") or now_str
+
+                            new_sh_id = str(uuid.uuid4())
+                            sh_data = {
+                                "ID": new_sh_id,
+                                "HistoryID": target_id,
+                                "ContentID": track_id,
+                                "TrackNo": track_no,
+                                "UUID": new_sh_id,
+                                "rb_data_status": 0,
+                                "rb_local_data_status": 0,
+                                "rb_local_deleted": 0,
+                                "rb_local_synced": 1,
+                                "created_at": played_at,
+                                "updated_at": now_str,
+                            }
+                            sh_ins_cols = [k for k in sh_data if k in song_history_cols and sh_data[k] is not None]
+                            sh_col_names = ", ".join(sh_ins_cols)
+                            sh_placeholders = ", ".join(f":{k}" for k in sh_ins_cols)
+                            conn.execute(
+                                text(f"INSERT INTO djmdSongHistory ({sh_col_names}) VALUES ({sh_placeholders})"),
+                                {k: sh_data[k] for k in sh_ins_cols},
                             )
+
+                            if increment_play_counts:
+                                conn.exec_driver_sql(
+                                    "UPDATE djmdContent SET DJPlayCount = COALESCE(DJPlayCount, 0) + 1, updated_at = :now WHERE ID = :track_id;",
+                                    {"now": now_str, "track_id": track_id},
+                                )
 
                 else:
                     raise ValueError(f"Unknown action: {action}")

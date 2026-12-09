@@ -50,6 +50,9 @@ A native macOS desktop application (PySide6 / Qt6), background sync daemon (`lau
    - **Master-DB-Only Enforcement**: `open_database()`, `resolve_db_path()`, backup/restore (`backup_restore.py`, `RestoreDialog`), and GUI file pickers (`MainWindow`, `HistoryImportDialog`) explicitly reject `exportLibrary.db` (OneLibrary / USB export) files by filename and schema (`UnsupportedDatabaseError`).
    - Turso cloud sync: local SQLite connections must be closed prior to executing HTTP `/v2/pipeline` batch requests (100–300 statements). Remote `changelog_events` updates occur only after releasing local SQLite write locks.
    - Always resolve signed/unsigned 32-bit `MyTag` and smart playlist IDs using `utils.py:resolve_tag_matching_ids`.
+   - **Rekordbox 32-bit Numeric ID & UUID Invariant**:
+     - **Entity tables** (`djmdPlaylist`, `djmdHistory` sessions with `Attribute = 0`, `djmdMyTag`, `djmdContent`, `djmdArtist`, `djmdAlbum`, `djmdGenre`, `djmdLabel`): `ID` must be a positive 32-bit numeric string generated via `utils.py:generate_rekordbox_int32_id` (`100_000_000..2_147_483_647`) or validated via `utils.py:is_valid_rekordbox_numeric_id` (`1..4_294_967_295`), with UUIDv4 in `UUID`, `rb_data_status = 0`, and `ParentID = 'root'` for top-level playlists (never `NULL` or `MAX(CAST(ID AS INTEGER)) + 1`). *Native exception*: `djmdHistory` Year/Month folders (`Attribute = 1`) use deterministic `'YYYY'` / `'YYYYMM'` in both `ID` and `UUID`.
+     - **Junction tables** (`djmdSongPlaylist`, `djmdSongHistory`, `djmdSongMyTag`): UUIDv4 in both `ID` and `UUID`, with `rb_data_status = 0`.
 
 3. **Destructive Operations & Safeguards**:
    - Always create a pre-restore safety snapshot before touching live Rekordbox directories (`backup_restore.py:perform_restore`, `scripts/restore_rekordbox_mac.sh`).

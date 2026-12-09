@@ -863,6 +863,69 @@ class TestReplaceFileBackend(unittest.TestCase):
         self.assertEqual(res["play_count_transferred"], 18)
         self.assertEqual(res["stock_date_transferred"], "2023-01-10")
 
+    def test_entity_helpers_generate_int32_ids_and_uuids(self):
+        """Verify _find_or_create_* helpers generate 32-bit int IDs and UUIDv4 UUIDs."""
+        import uuid as uuid_mod
+        from rekordbox_collection_manager.replace_file import (
+            _find_or_create_album,
+            _find_or_create_artist,
+            _find_or_create_genre,
+            _find_or_create_label,
+        )
+        from rekordbox_collection_manager.utils import (
+            REKORDBOX_INT32_ID_MAX,
+            REKORDBOX_INT32_ID_MIN,
+            is_valid_rekordbox_numeric_id,
+        )
+
+        eng = create_engine("sqlite:///:memory:")
+        with eng.begin() as conn:
+            for tbl, extra_cols in [
+                ("djmdArtist", "SearchStr TEXT,"),
+                ("djmdAlbum", "AlbumArtistID VARCHAR(255), SearchStr TEXT,"),
+                ("djmdGenre", ""),
+                ("djmdLabel", ""),
+            ]:
+                conn.exec_driver_sql(f"""
+                    CREATE TABLE {tbl} (
+                        ID VARCHAR(255) PRIMARY KEY,
+                        Name VARCHAR(255),
+                        {extra_cols}
+                        UUID VARCHAR(255),
+                        rb_data_status INTEGER DEFAULT -1,
+                        rb_local_data_status INTEGER DEFAULT 0,
+                        rb_local_deleted INTEGER DEFAULT 0,
+                        rb_local_synced INTEGER DEFAULT 0,
+                        rb_local_usn INTEGER,
+                        created_at DATETIME,
+                        updated_at DATETIME
+                    );
+                """)
+
+            now = "2026-10-01 12:00:00.000 +00:00"
+            art_id = _find_or_create_artist(conn, "Test Artist", now)
+            alb_id = _find_or_create_album(conn, "Test Album", now, artist_id=art_id)
+            gen_id = _find_or_create_genre(conn, "Deep House", now)
+            lbl_id = _find_or_create_label(conn, "Test Label", now)
+
+            for tbl, eid in [
+                ("djmdArtist", art_id),
+                ("djmdAlbum", alb_id),
+                ("djmdGenre", gen_id),
+                ("djmdLabel", lbl_id),
+            ]:
+                self.assertIsNotNone(eid)
+                self.assertTrue(is_valid_rekordbox_numeric_id(eid))
+                self.assertGreaterEqual(int(eid), REKORDBOX_INT32_ID_MIN)
+                self.assertLessEqual(int(eid), REKORDBOX_INT32_ID_MAX)
+                row = conn.execute(
+                    text(f"SELECT UUID, rb_data_status FROM {tbl} WHERE ID = :id;"),
+                    {"id": eid},
+                ).fetchone()
+                self.assertIsNotNone(row)
+                self.assertEqual(uuid_mod.UUID(str(row[0])).version, 4)
+                self.assertEqual(row[1], 0)
+
 
 class TestReplaceFileGUI(unittest.TestCase):
     """Test ReplaceFileView GUI components and user flows."""

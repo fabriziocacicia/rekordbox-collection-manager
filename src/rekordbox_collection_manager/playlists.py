@@ -4,7 +4,6 @@ Provides methods to query playlist hierarchies, folders, smart playlists,
 and retrieve track lists for individual playlists with full metadata.
 """
 
-import random
 import uuid
 import xml.etree.ElementTree as ET
 from typing import Any, Dict, List, Optional, Tuple
@@ -15,6 +14,7 @@ from rekordbox_collection_manager.utils import (
     build_exclude_streaming_clause,
     build_exclude_system_playlists_clause,
     build_track_record,
+    generate_rekordbox_int32_id,
     get_rekordbox_timestamp,
     is_system_playlist,
 )
@@ -915,6 +915,11 @@ def create_playlist(
                 }
                 if has_rb_del:
                     update_fields.append("rb_local_deleted = 0")
+                if "UUID" in pl_cols:
+                    update_fields.append("UUID = COALESCE(NULLIF(TRIM(UUID), ''), :uuid)")
+                    params["uuid"] = str(uuid.uuid4())
+                if "rb_data_status" in pl_cols:
+                    update_fields.append("rb_data_status = 0")
                 if "updated_at" in pl_cols:
                     update_fields.append("updated_at = :now")
                     params["now"] = now_utc
@@ -940,15 +945,7 @@ def create_playlist(
                 raise ValueError(f"A {kind_str} named '{existing_name}' already exists in '{parent_name}'.")
 
         # 3. Generate unique numeric 32-bit positive integer string ID
-        while True:
-            candidate_id = str(random.randint(100_000_000, 2_147_483_647))
-            exists_id = conn.execute(
-                text("SELECT 1 FROM djmdPlaylist WHERE ID = :cid LIMIT 1;"),
-                {"cid": candidate_id},
-            ).fetchone()
-            if not exists_id:
-                new_id = candidate_id
-                break
+        new_id = generate_rekordbox_int32_id(conn, "djmdPlaylist")
 
         new_uuid = str(uuid.uuid4())
         record_data = {

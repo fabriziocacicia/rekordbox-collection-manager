@@ -28,6 +28,7 @@ from rekordbox_collection_manager.utils import (
     ensure_rekordbox_not_running,
     extract_embedded_artwork,
     format_duration,
+    generate_rekordbox_int32_id,
     get_rekordbox_timestamp,
     install_rekordbox_artwork,
     is_rekordbox_running,
@@ -632,23 +633,6 @@ def fetch_track_full_info(engine: Engine, content_id: str) -> Dict[str, Any]:
         }
 
 
-def _generate_unused_numeric_id(conn: Any, table_name: str, id_col: str = "ID") -> str:
-    """Generate a random unused numeric ID (28-bit unsigned integer) matching Rekordbox convention."""
-    for _ in range(1000000):
-        buf = secrets.token_bytes(4)
-        num = ((buf[0] << 24) | (buf[1] << 16) | (buf[2] << 8) | buf[3]) >> 4
-        if num < 100:
-            continue
-        id_str = str(num)
-        exists = conn.execute(
-            text(f"SELECT 1 FROM {table_name} WHERE {id_col} = :id LIMIT 1;"),
-            {"id": id_str},
-        ).fetchone()
-        if not exists:
-            return id_str
-    raise RuntimeError(f"Could not generate unused numeric ID for {table_name}")
-
-
 def _get_next_local_usn(conn: Any) -> Optional[int]:
     """Get and increment localUpdateCount from agentRegistry, or fallback to max rb_local_usn."""
     try:
@@ -688,7 +672,7 @@ def _find_or_create_artist(conn: Any, name: str, now_utc: str) -> Optional[str]:
         if row and row[0]:
             return str(row[0])
         cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdArtist);").fetchall()}
-        new_numeric_id = _generate_unused_numeric_id(conn, "djmdArtist")
+        new_numeric_id = generate_rekordbox_int32_id(conn, "djmdArtist")
         new_uuid = str(uuid.uuid4())
         usn = _get_next_local_usn(conn)
         data: Dict[str, Any] = {
@@ -735,7 +719,7 @@ def _find_or_create_album(conn: Any, name: str, now_utc: str, artist_id: Optiona
                     {"aid": str(artist_id), "now": now_utc, "id": existing_id},
                 )
             return existing_id
-        new_numeric_id = _generate_unused_numeric_id(conn, "djmdAlbum")
+        new_numeric_id = generate_rekordbox_int32_id(conn, "djmdAlbum")
         new_uuid = str(uuid.uuid4())
         usn = _get_next_local_usn(conn)
         data: Dict[str, Any] = {
@@ -775,7 +759,7 @@ def _find_or_create_genre(conn: Any, name: str, now_utc: str) -> Optional[str]:
         if row and row[0]:
             return str(row[0])
         cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdGenre);").fetchall()}
-        new_numeric_id = _generate_unused_numeric_id(conn, "djmdGenre")
+        new_numeric_id = generate_rekordbox_int32_id(conn, "djmdGenre")
         new_uuid = str(uuid.uuid4())
         usn = _get_next_local_usn(conn)
         data: Dict[str, Any] = {
@@ -813,7 +797,7 @@ def _find_or_create_label(conn: Any, name: str, now_utc: str) -> Optional[str]:
         if row and row[0]:
             return str(row[0])
         cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdLabel);").fetchall()}
-        new_numeric_id = _generate_unused_numeric_id(conn, "djmdLabel")
+        new_numeric_id = generate_rekordbox_int32_id(conn, "djmdLabel")
         new_uuid = str(uuid.uuid4())
         usn = _get_next_local_usn(conn)
         data: Dict[str, Any] = {
@@ -869,7 +853,7 @@ def repair_uuid_entity_ids(engine: Engine) -> Dict[str, int]:
                     new_id = existing_num
                     conn.execute(text("DELETE FROM djmdArtist WHERE ID = :old_id;"), {"old_id": str(old_id)})
                 else:
-                    new_id = _generate_unused_numeric_id(conn, "djmdArtist")
+                    new_id = generate_rekordbox_int32_id(conn, "djmdArtist")
                     usn = _get_next_local_usn(conn)
                     conn.execute(
                         text("UPDATE djmdArtist SET ID = :new_id, SearchStr = NULL, rb_local_usn = :usn, updated_at = :now WHERE ID = :old_id;"),
@@ -910,7 +894,7 @@ def repair_uuid_entity_ids(engine: Engine) -> Dict[str, int]:
                     new_id = existing_num
                     conn.execute(text("DELETE FROM djmdAlbum WHERE ID = :old_id;"), {"old_id": str(old_id)})
                 else:
-                    new_id = _generate_unused_numeric_id(conn, "djmdAlbum")
+                    new_id = generate_rekordbox_int32_id(conn, "djmdAlbum")
                     usn = _get_next_local_usn(conn)
                     conn.execute(
                         text("UPDATE djmdAlbum SET ID = :new_id, SearchStr = NULL, rb_local_usn = :usn, updated_at = :now WHERE ID = :old_id;"),
@@ -942,7 +926,7 @@ def repair_uuid_entity_ids(engine: Engine) -> Dict[str, int]:
                     new_id = existing_num
                     conn.execute(text("DELETE FROM djmdGenre WHERE ID = :old_id;"), {"old_id": str(old_id)})
                 else:
-                    new_id = _generate_unused_numeric_id(conn, "djmdGenre")
+                    new_id = generate_rekordbox_int32_id(conn, "djmdGenre")
                     usn = _get_next_local_usn(conn)
                     conn.execute(
                         text("UPDATE djmdGenre SET ID = :new_id, rb_local_usn = :usn, updated_at = :now WHERE ID = :old_id;"),
@@ -974,7 +958,7 @@ def repair_uuid_entity_ids(engine: Engine) -> Dict[str, int]:
                     new_id = existing_num
                     conn.execute(text("DELETE FROM djmdLabel WHERE ID = :old_id;"), {"old_id": str(old_id)})
                 else:
-                    new_id = _generate_unused_numeric_id(conn, "djmdLabel")
+                    new_id = generate_rekordbox_int32_id(conn, "djmdLabel")
                     usn = _get_next_local_usn(conn)
                     conn.execute(
                         text("UPDATE djmdLabel SET ID = :new_id, rb_local_usn = :usn, updated_at = :now WHERE ID = :old_id;"),
