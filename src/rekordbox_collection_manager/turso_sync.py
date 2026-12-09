@@ -11,7 +11,7 @@ import os
 import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 import requests
 from sqlalchemy import text
@@ -358,6 +358,58 @@ def init_turso_schema(client: TursoHttpClient) -> None:
     client.batch(statements)
 
 
+_PRUNE_CHUNK_SIZE = 200
+
+
+def _prune_stale_playlists_in_turso(
+    client: TursoHttpClient,
+    active_playlist_ids: Set[str],
+    chunk_size: int = _PRUNE_CHUNK_SIZE,
+) -> int:
+    """Prune remote playlists and playlist_tracks absent from active local playlists."""
+    if not active_playlist_ids:
+        return 0
+
+    remote_pl_res = client.execute("SELECT id FROM playlists;")
+    remote_playlist_ids = {
+        str(r[0]) for r in remote_pl_res.rows if r and r[0] is not None
+    }
+    remote_pt_res = client.execute("SELECT DISTINCT playlist_id FROM playlist_tracks;")
+    remote_pt_playlist_ids = {
+        str(r[0]) for r in remote_pt_res.rows if r and r[0] is not None
+    }
+
+    stale_playlist_ids = sorted(remote_playlist_ids - active_playlist_ids)
+    stale_pt_playlist_ids = sorted(
+        (remote_playlist_ids | remote_pt_playlist_ids) - active_playlist_ids
+    )
+
+    for i in range(0, len(stale_pt_playlist_ids), chunk_size):
+        chunk = stale_pt_playlist_ids[i : i + chunk_size]
+        placeholders = ", ".join(["?"] * len(chunk))
+        client.execute(
+            f"DELETE FROM playlist_tracks WHERE playlist_id IN ({placeholders});",
+            chunk,
+        )
+
+    for i in range(0, len(stale_playlist_ids), chunk_size):
+        chunk = stale_playlist_ids[i : i + chunk_size]
+        placeholders = ", ".join(["?"] * len(chunk))
+        client.execute(
+            f"DELETE FROM playlists WHERE id IN ({placeholders});",
+            chunk,
+        )
+
+    if stale_playlist_ids or stale_pt_playlist_ids:
+        logger.info(
+            "Pruned %d stale playlists and %d stale playlist_tracks groups in Turso.",
+            len(stale_playlist_ids),
+            len(stale_pt_playlist_ids),
+        )
+
+    return len(stale_playlist_ids)
+
+
 def export_collection_to_turso(
     engine: Engine,
     client: TursoHttpClient,
@@ -373,6 +425,7 @@ def export_collection_to_turso(
         "playlist_tracks": 0,
         "tags": 0,
         "track_tags": 0,
+        "pruned_playlists": 0,
     }
 
     with engine.connect() as conn:
@@ -737,6 +790,19 @@ def export_collection_to_turso(
             stats["playlist_tracks"] += len(chunk)
             if progress_cb:
                 progress_cb("playlist_tracks", stats["playlist_tracks"], total_pt)
+
+    # 3b. Prune locally deleted / replaced playlists and orphaned playlist_tracks in Turso
+    if "djmdPlaylist" in existing_tables and pl_rows:
+        if cancel_fn and cancel_fn():
+            logger.info("Turso export cancelled before playlist pruning.")
+            return stats
+        try:
+            active_playlist_ids = {str(r[0]) for r in pl_rows}
+            stats["pruned_playlists"] = _prune_stale_playlists_in_turso(
+                client, active_playlist_ids
+            )
+        except Exception as e:
+            logger.warning("Could not prune stale playlists in Turso: %s", e)
 
     # 4. Export Tags
     if tag_rows:

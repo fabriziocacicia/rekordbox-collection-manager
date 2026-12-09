@@ -1212,3 +1212,470 @@ def test_apply_changelog_create_history_session_folder_id_collision_generates_in
         assert sh_rows[0][1] == sess_id
         assert sh_rows[0][3] == 0
 
+
+class _FakeTursoClient:
+    """In-memory SQLite fake implementing the TursoHttpClient execute/batch contract."""
+
+    def __init__(self):
+        import sqlite3
+
+        self.conn = sqlite3.connect(":memory:")
+        self.executed = []
+
+    def execute(self, sql, args=None):
+        self.executed.append((sql, list(args) if args is not None else None))
+        cur = self.conn.cursor()
+        cur.execute(sql, args or [])
+        cols = [d[0] for d in cur.description] if cur.description else []
+        rows = cur.fetchall() if cur.description else []
+        self.conn.commit()
+        return TursoQueryResult(cols=cols, rows=rows)
+
+    def batch(self, statements):
+        for sql, args in statements:
+            self.execute(sql, args)
+
+
+def test_export_prunes_locally_deleted_and_replaced_playlists_and_tracks():
+    from rekordbox_collection_manager.turso_sync import (
+        export_collection_to_turso,
+        init_turso_schema,
+    )
+
+    fake_client = _FakeTursoClient()
+    init_turso_schema(fake_client)
+
+    # Seed remote Turso state with active, hard-deleted, soft-deleted, replaced, and system playlists
+    for pid, name in [
+        ("pl_keep", "Keep Playlist"),
+        ("pl_hard_deleted", "Hard Deleted"),
+        ("pl_soft_deleted", "Soft Deleted"),
+        ("pl_old_id", "Replaced Old ID"),
+        ("200000", "CUE Analysis Playlist"),
+    ]:
+        fake_client.execute(
+            "INSERT INTO playlists (id, name, parent_id, seq, is_folder, attribute, updated_at) VALUES (?, ?, 'root', 1, 0, 0, '');",
+            [pid, name],
+        )
+        fake_client.execute(
+            "INSERT INTO playlist_tracks (id, playlist_id, track_id, track_no) VALUES (?, ?, 't1', 1);",
+            [f"pt_{pid}", pid],
+        )
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdContent (
+                ID VARCHAR(255) PRIMARY KEY,
+                Title VARCHAR(255),
+                SrcArtistName VARCHAR(255),
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                Seq INTEGER,
+                Name VARCHAR(255),
+                Attribute INTEGER DEFAULT 0,
+                ParentID VARCHAR(255),
+                SmartList TEXT,
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdSongPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                PlaylistID VARCHAR(255),
+                ContentID VARCHAR(255),
+                TrackNo INTEGER,
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text(
+            "INSERT INTO djmdContent (ID, Title, SrcArtistName, rb_local_deleted) VALUES ('t1', 'Track 1', 'Artist 1', 0);"
+        ))
+        conn.execute(text("""
+            INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, rb_local_deleted)
+            VALUES
+                ('pl_keep', 1, 'Keep Playlist', 0, 'root', 0),
+                ('pl_new_id', 2, 'Replaced New ID', 0, 'root', 0),
+                ('pl_soft_deleted', 3, 'Soft Deleted', 0, 'root', 1),
+                ('200000', 4, 'CUE Analysis Playlist', 0, 'root', 0);
+        """))
+        conn.execute(text("""
+            INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, rb_local_deleted)
+            VALUES
+                ('sp_keep', 'pl_keep', 't1', 1, 0),
+                ('sp_new', 'pl_new_id', 't1', 1, 0);
+        """))
+
+    stats = export_collection_to_turso(engine, fake_client)
+
+    remote_pl_ids = {
+        r[0] for r in fake_client.execute("SELECT id FROM playlists;").rows
+    }
+    remote_pt_pl_ids = {
+        r[0] for r in fake_client.execute("SELECT DISTINCT playlist_id FROM playlist_tracks;").rows
+    }
+    assert remote_pl_ids == {"pl_keep", "pl_new_id"}
+    assert remote_pt_pl_ids == {"pl_keep", "pl_new_id"}
+    assert stats["pruned_playlists"] == 4
+
+
+def test_export_prunes_orphaned_playlist_tracks_without_parent_playlist_row():
+    from rekordbox_collection_manager.turso_sync import (
+        export_collection_to_turso,
+        init_turso_schema,
+    )
+
+    fake_client = _FakeTursoClient()
+    init_turso_schema(fake_client)
+
+    fake_client.execute(
+        "INSERT INTO playlists (id, name, parent_id, seq, is_folder, attribute, updated_at) VALUES ('pl_keep', 'Keep', 'root', 1, 0, 0, '');"
+    )
+    fake_client.execute(
+        "INSERT INTO playlist_tracks (id, playlist_id, track_id, track_no) VALUES ('pt_keep', 'pl_keep', 't1', 1);"
+    )
+    # Orphaned playlist_tracks row with no matching row in remote playlists
+    fake_client.execute(
+        "INSERT INTO playlist_tracks (id, playlist_id, track_id, track_no) VALUES ('pt_orphan', 'pl_orphan', 't1', 1);"
+    )
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdContent (
+                ID VARCHAR(255) PRIMARY KEY,
+                Title VARCHAR(255),
+                SrcArtistName VARCHAR(255),
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                Seq INTEGER,
+                Name VARCHAR(255),
+                Attribute INTEGER DEFAULT 0,
+                ParentID VARCHAR(255),
+                SmartList TEXT,
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdSongPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                PlaylistID VARCHAR(255),
+                ContentID VARCHAR(255),
+                TrackNo INTEGER,
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text(
+            "INSERT INTO djmdContent (ID, Title, SrcArtistName, rb_local_deleted) VALUES ('t1', 'Track 1', 'Artist 1', 0);"
+        ))
+        conn.execute(text(
+            "INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, rb_local_deleted) VALUES ('pl_keep', 1, 'Keep', 0, 'root', 0);"
+        ))
+        conn.execute(text(
+            "INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, rb_local_deleted) VALUES ('sp_keep', 'pl_keep', 't1', 1, 0);"
+        ))
+
+    stats = export_collection_to_turso(engine, fake_client)
+
+    remote_pl_ids = {
+        r[0] for r in fake_client.execute("SELECT id FROM playlists;").rows
+    }
+    remote_pt_pl_ids = {
+        r[0] for r in fake_client.execute("SELECT DISTINCT playlist_id FROM playlist_tracks;").rows
+    }
+    assert remote_pt_pl_ids == {"pl_keep"}
+    assert remote_pl_ids == {"pl_keep"}
+    assert stats["pruned_playlists"] == 0
+
+
+def test_export_prunes_stale_playlists_in_parameterized_chunks():
+    from rekordbox_collection_manager.turso_sync import (
+        export_collection_to_turso,
+        init_turso_schema,
+    )
+
+    fake_client = _FakeTursoClient()
+    init_turso_schema(fake_client)
+
+    fake_client.execute(
+        "INSERT INTO playlists (id, name, parent_id, seq, is_folder, attribute, updated_at) VALUES ('pl_active', 'Active', 'root', 1, 0, 0, '');"
+    )
+    fake_client.execute(
+        "INSERT INTO playlist_tracks (id, playlist_id, track_id, track_no) VALUES ('pt_active', 'pl_active', 't1', 1);"
+    )
+    for idx in range(450):
+        pid = f"stale_{idx}"
+        fake_client.execute(
+            "INSERT INTO playlists (id, name, parent_id, seq, is_folder, attribute, updated_at) VALUES (?, ?, 'root', 1, 0, 0, '');",
+            [pid, f"Stale {idx}"],
+        )
+        fake_client.execute(
+            "INSERT INTO playlist_tracks (id, playlist_id, track_id, track_no) VALUES (?, ?, 't1', 1);",
+            [f"pt_{pid}", pid],
+        )
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdContent (
+                ID VARCHAR(255) PRIMARY KEY,
+                Title VARCHAR(255),
+                SrcArtistName VARCHAR(255),
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                Seq INTEGER,
+                Name VARCHAR(255),
+                Attribute INTEGER DEFAULT 0,
+                ParentID VARCHAR(255),
+                SmartList TEXT,
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdSongPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                PlaylistID VARCHAR(255),
+                ContentID VARCHAR(255),
+                TrackNo INTEGER,
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text(
+            "INSERT INTO djmdContent (ID, Title, SrcArtistName, rb_local_deleted) VALUES ('t1', 'Track 1', 'Artist 1', 0);"
+        ))
+        conn.execute(text(
+            "INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, rb_local_deleted) VALUES ('pl_active', 1, 'Active', 0, 'root', 0);"
+        ))
+        conn.execute(text(
+            "INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, rb_local_deleted) VALUES ('sp_active', 'pl_active', 't1', 1, 0);"
+        ))
+
+    fake_client.executed.clear()
+    stats = export_collection_to_turso(engine, fake_client)
+
+    remote_pl_ids = {
+        r[0] for r in fake_client.execute("SELECT id FROM playlists;").rows
+    }
+    remote_pt_pl_ids = {
+        r[0] for r in fake_client.execute("SELECT DISTINCT playlist_id FROM playlist_tracks;").rows
+    }
+    assert remote_pl_ids == {"pl_active"}
+    assert remote_pt_pl_ids == {"pl_active"}
+    assert stats["pruned_playlists"] == 450
+
+    pt_deletes = [
+        (sql, args)
+        for sql, args in fake_client.executed
+        if sql.startswith("DELETE FROM playlist_tracks WHERE playlist_id IN")
+    ]
+    pl_deletes = [
+        (sql, args)
+        for sql, args in fake_client.executed
+        if sql.startswith("DELETE FROM playlists WHERE id IN")
+    ]
+    assert len(pt_deletes) > 1
+    assert len(pl_deletes) > 1
+    for sql, args in pt_deletes + pl_deletes:
+        assert args is not None and 0 < len(args) <= 200
+        assert "?" in sql
+        assert "stale_" not in sql
+
+
+def test_export_skips_playlist_pruning_on_empty_local_snapshot():
+    from rekordbox_collection_manager.turso_sync import (
+        export_collection_to_turso,
+        init_turso_schema,
+    )
+
+    fake_client = _FakeTursoClient()
+    init_turso_schema(fake_client)
+
+    for pid in ("pl_remote_1", "pl_remote_2"):
+        fake_client.execute(
+            "INSERT INTO playlists (id, name, parent_id, seq, is_folder, attribute, updated_at) VALUES (?, ?, 'root', 1, 0, 0, '');",
+            [pid, pid],
+        )
+        fake_client.execute(
+            "INSERT INTO playlist_tracks (id, playlist_id, track_id, track_no) VALUES (?, ?, 't1', 1);",
+            [f"pt_{pid}", pid],
+        )
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdContent (
+                ID VARCHAR(255) PRIMARY KEY,
+                Title VARCHAR(255),
+                SrcArtistName VARCHAR(255),
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                Seq INTEGER,
+                Name VARCHAR(255),
+                Attribute INTEGER DEFAULT 0,
+                ParentID VARCHAR(255),
+                SmartList TEXT,
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdSongPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                PlaylistID VARCHAR(255),
+                ContentID VARCHAR(255),
+                TrackNo INTEGER,
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        # Zero active local playlists (only a soft-deleted row)
+        conn.execute(text(
+            "INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, rb_local_deleted) VALUES ('pl_soft', 1, 'Soft', 0, 'root', 1);"
+        ))
+
+    stats = export_collection_to_turso(engine, fake_client)
+
+    remote_pl_ids = {
+        r[0] for r in fake_client.execute("SELECT id FROM playlists;").rows
+    }
+    remote_pt_pl_ids = {
+        r[0] for r in fake_client.execute("SELECT DISTINCT playlist_id FROM playlist_tracks;").rows
+    }
+    assert remote_pl_ids == {"pl_remote_1", "pl_remote_2"}
+    assert remote_pt_pl_ids == {"pl_remote_1", "pl_remote_2"}
+    assert stats.get("pruned_playlists", 0) == 0
+
+
+def test_export_skips_playlist_pruning_when_djmdPlaylist_table_missing():
+    from rekordbox_collection_manager.turso_sync import (
+        export_collection_to_turso,
+        init_turso_schema,
+    )
+
+    fake_client = _FakeTursoClient()
+    init_turso_schema(fake_client)
+
+    fake_client.execute(
+        "INSERT INTO playlists (id, name, parent_id, seq, is_folder, attribute, updated_at) VALUES ('pl_remote_1', 'Remote 1', 'root', 1, 0, 0, '');"
+    )
+    fake_client.execute(
+        "INSERT INTO playlist_tracks (id, playlist_id, track_id, track_no) VALUES ('pt_remote_1', 'pl_remote_1', 't1', 1);"
+    )
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdContent (
+                ID VARCHAR(255) PRIMARY KEY,
+                Title VARCHAR(255),
+                SrcArtistName VARCHAR(255),
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text(
+            "INSERT INTO djmdContent (ID, Title, SrcArtistName, rb_local_deleted) VALUES ('t1', 'Track 1', 'Artist 1', 0);"
+        ))
+
+    stats = export_collection_to_turso(engine, fake_client)
+
+    remote_pl_ids = {
+        r[0] for r in fake_client.execute("SELECT id FROM playlists;").rows
+    }
+    remote_pt_pl_ids = {
+        r[0] for r in fake_client.execute("SELECT DISTINCT playlist_id FROM playlist_tracks;").rows
+    }
+    assert remote_pl_ids == {"pl_remote_1"}
+    assert remote_pt_pl_ids == {"pl_remote_1"}
+    assert stats.get("pruned_playlists", 0) == 0
+
+
+def test_export_skips_playlist_pruning_when_cancelled_mid_export():
+    from rekordbox_collection_manager.turso_sync import (
+        export_collection_to_turso,
+        init_turso_schema,
+    )
+
+    fake_client = _FakeTursoClient()
+    init_turso_schema(fake_client)
+
+    for pid in ("pl_0", "pl_stale"):
+        fake_client.execute(
+            "INSERT INTO playlists (id, name, parent_id, seq, is_folder, attribute, updated_at) VALUES (?, ?, 'root', 1, 0, 0, '');",
+            [pid, pid],
+        )
+        fake_client.execute(
+            "INSERT INTO playlist_tracks (id, playlist_id, track_id, track_no) VALUES (?, ?, 't1', 1);",
+            [f"pt_{pid}", pid],
+        )
+
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdContent (
+                ID VARCHAR(255) PRIMARY KEY,
+                Title VARCHAR(255),
+                SrcArtistName VARCHAR(255),
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                Seq INTEGER,
+                Name VARCHAR(255),
+                Attribute INTEGER DEFAULT 0,
+                ParentID VARCHAR(255),
+                SmartList TEXT,
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdSongPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                PlaylistID VARCHAR(255),
+                ContentID VARCHAR(255),
+                TrackNo INTEGER,
+                rb_local_deleted INTEGER DEFAULT 0
+            );
+        """))
+        for idx in range(105):
+            conn.execute(
+                text(
+                    "INSERT INTO djmdPlaylist (ID, Seq, Name, Attribute, ParentID, rb_local_deleted) VALUES (:id, :seq, :name, 0, 'root', 0);"
+                ),
+                {"id": f"pl_{idx}", "seq": idx + 1, "name": f"Playlist {idx}"},
+            )
+
+    cancel_calls = 0
+
+    def cancel_fn():
+        nonlocal cancel_calls
+        cancel_calls += 1
+        return cancel_calls >= 2
+
+    export_collection_to_turso(engine, fake_client, cancel_fn=cancel_fn)
+
+    remote_pl_ids = {
+        r[0] for r in fake_client.execute("SELECT id FROM playlists;").rows
+    }
+    remote_pt_pl_ids = {
+        r[0] for r in fake_client.execute("SELECT DISTINCT playlist_id FROM playlist_tracks;").rows
+    }
+    assert "pl_stale" in remote_pl_ids
+    assert "pl_stale" in remote_pt_pl_ids
+
+
