@@ -906,6 +906,12 @@ def apply_changelog_events(engine: Engine, client: TursoHttpClient) -> int:
     events_to_mark: List[Tuple[str, str, Optional[str]]] = []
 
     with engine.begin() as conn:
+        existing_tables = {
+            r[0]
+            for r in conn.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='table';"
+            ).fetchall()
+        }
         for event in events:
             event_id = str(event[0])
             action = str(event[1]).upper()
@@ -1139,7 +1145,7 @@ def apply_changelog_events(engine: Engine, client: TursoHttpClient) -> int:
                     tag_id = payload.get("tag_id")
                     if not tag_id:
                         raise ValueError("Missing 'tag_id'")
-                    matching_ids = _resolve_tag_matching_ids(str(tag_id)) or [str(tag_id)]
+                    matching_ids = resolve_tag_matching_ids(str(tag_id)) or [str(tag_id)]
                     for mid in matching_ids:
                         conn.exec_driver_sql(
                             """

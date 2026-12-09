@@ -1679,3 +1679,290 @@ def test_export_skips_playlist_pruning_when_cancelled_mid_export():
     assert "pl_stale" in remote_pt_pl_ids
 
 
+def test_apply_changelog_delete_playlist_soft_deletes_playlist_and_songs(tmp_path):
+    import json
+    from rekordbox_collection_manager.turso_sync import apply_changelog_events
+
+    db_file = tmp_path / "test_delete_playlist.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                Name VARCHAR(255),
+                ParentID VARCHAR(255),
+                Seq INTEGER,
+                Attribute INTEGER,
+                rb_local_deleted INTEGER DEFAULT 0,
+                updated_at DATETIME
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdSongPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                PlaylistID VARCHAR(255),
+                ContentID VARCHAR(255),
+                TrackNo INTEGER,
+                rb_local_deleted INTEGER DEFAULT 0,
+                updated_at DATETIME
+            );
+        """))
+        conn.execute(text("""
+            INSERT INTO djmdPlaylist (ID, Name, ParentID, Seq, Attribute, rb_local_deleted)
+            VALUES
+                ('1001', 'Target Playlist', 'root', 1, 0, 0),
+                ('1002', 'Keep Playlist', 'root', 2, 0, 0);
+        """))
+        conn.execute(text("""
+            INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, rb_local_deleted)
+            VALUES
+                ('sp1', '1001', 't1', 1, 0),
+                ('sp2', '1001', 't2', 2, 0),
+                ('sp3', '1002', 't3', 1, 0);
+        """))
+
+    mock_client = MagicMock()
+    mock_client.execute.return_value = TursoQueryResult(
+        cols=["id", "action", "payload", "created_at"],
+        rows=[
+            ("evt_del_pl1", "DELETE_PLAYLIST", json.dumps({"playlist_id": "1001"}), "2026-10-02T10:00:00Z"),
+        ],
+    )
+
+    processed = apply_changelog_events(engine, mock_client)
+
+    status_calls = {
+        call.args[1][3]: (call.args[1][0], call.args[1][2])
+        for call in mock_client.execute.call_args_list
+        if len(call.args) >= 2 and isinstance(call.args[1], list)
+    }
+    assert status_calls["evt_del_pl1"][0] == "PROCESSED", (
+        f"Expected PROCESSED, got {status_calls['evt_del_pl1']}"
+    )
+    assert status_calls["evt_del_pl1"][1] is None
+    assert processed == 1
+
+    with engine.connect() as conn:
+        pl_1001 = conn.execute(
+            text("SELECT rb_local_deleted, updated_at FROM djmdPlaylist WHERE ID = '1001';")
+        ).fetchone()
+        pl_1002 = conn.execute(
+            text("SELECT rb_local_deleted FROM djmdPlaylist WHERE ID = '1002';")
+        ).fetchone()
+        assert pl_1001[0] == 1
+        assert pl_1001[1]
+        assert pl_1002[0] == 0
+
+        sp_1001 = conn.execute(
+            text("SELECT rb_local_deleted, updated_at FROM djmdSongPlaylist WHERE PlaylistID = '1001';")
+        ).fetchall()
+        sp_1002 = conn.execute(
+            text("SELECT rb_local_deleted FROM djmdSongPlaylist WHERE PlaylistID = '1002';")
+        ).fetchall()
+        assert len(sp_1001) == 2
+        assert all(row[0] == 1 and row[1] for row in sp_1001)
+        assert len(sp_1002) == 1
+        assert sp_1002[0][0] == 0
+
+
+def test_apply_changelog_delete_playlist_without_song_playlist_table(tmp_path):
+    import json
+    from rekordbox_collection_manager.turso_sync import apply_changelog_events
+
+    db_file = tmp_path / "test_delete_playlist_no_junction.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                Name VARCHAR(255),
+                ParentID VARCHAR(255),
+                Seq INTEGER,
+                Attribute INTEGER,
+                rb_local_deleted INTEGER DEFAULT 0,
+                updated_at DATETIME
+            );
+        """))
+        conn.execute(text("""
+            INSERT INTO djmdPlaylist (ID, Name, ParentID, Seq, Attribute, rb_local_deleted)
+            VALUES ('1001', 'Target Playlist', 'root', 1, 0, 0);
+        """))
+
+    mock_client = MagicMock()
+    mock_client.execute.return_value = TursoQueryResult(
+        cols=["id", "action", "payload", "created_at"],
+        rows=[
+            ("evt_del_pl_no_sp", "DELETE_PLAYLIST", json.dumps({"playlist_id": "1001"}), "2026-10-02T10:00:00Z"),
+        ],
+    )
+
+    processed = apply_changelog_events(engine, mock_client)
+
+    status_calls = {
+        call.args[1][3]: (call.args[1][0], call.args[1][2])
+        for call in mock_client.execute.call_args_list
+        if len(call.args) >= 2 and isinstance(call.args[1], list)
+    }
+    assert status_calls["evt_del_pl_no_sp"][0] == "PROCESSED", (
+        f"Expected PROCESSED, got {status_calls['evt_del_pl_no_sp']}"
+    )
+    assert status_calls["evt_del_pl_no_sp"][1] is None
+    assert processed == 1
+
+    with engine.connect() as conn:
+        deleted = conn.execute(
+            text("SELECT rb_local_deleted FROM djmdPlaylist WHERE ID = '1001';")
+        ).scalar()
+        assert deleted == 1
+
+
+def test_apply_changelog_delete_tag_soft_deletes_tag_and_song_tags_including_signed_unsigned_32bit(tmp_path):
+    import json
+    from rekordbox_collection_manager.turso_sync import apply_changelog_events
+
+    db_file = tmp_path / "test_delete_tag.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdMyTag (
+                ID VARCHAR(255) PRIMARY KEY,
+                Name VARCHAR(255),
+                ParentID VARCHAR(255),
+                Seq INTEGER,
+                rb_local_deleted INTEGER DEFAULT 0,
+                updated_at DATETIME
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdSongMyTag (
+                ID VARCHAR(255) PRIMARY KEY,
+                ContentID VARCHAR(255),
+                MyTagID VARCHAR(255),
+                rb_local_deleted INTEGER DEFAULT 0,
+                updated_at DATETIME
+            );
+        """))
+        conn.execute(text("""
+            INSERT INTO djmdMyTag (ID, Name, ParentID, Seq, rb_local_deleted)
+            VALUES
+                ('3001', 'Peak Time', 'root', 1, 0),
+                ('-108819745', 'Signed Tag', 'root', 2, 0),
+                ('3999', 'Keep Tag', 'root', 3, 0);
+        """))
+        conn.execute(text("""
+            INSERT INTO djmdSongMyTag (ID, ContentID, MyTagID, rb_local_deleted)
+            VALUES
+                ('smt1', 'c1', '3001', 0),
+                ('smt2', 'c2', '4186147551', 0),
+                ('smt3', 'c3', '3999', 0);
+        """))
+
+    mock_client = MagicMock()
+    mock_client.execute.return_value = TursoQueryResult(
+        cols=["id", "action", "payload", "created_at"],
+        rows=[
+            ("evt_del_tag1", "DELETE_TAG", json.dumps({"tag_id": "3001"}), "2026-10-02T10:00:00Z"),
+            ("evt_del_tag2", "DELETE_TAG", json.dumps({"tag_id": "4186147551"}), "2026-10-02T10:01:00Z"),
+        ],
+    )
+
+    processed = apply_changelog_events(engine, mock_client)
+
+    status_calls = {
+        call.args[1][3]: (call.args[1][0], call.args[1][2])
+        for call in mock_client.execute.call_args_list
+        if len(call.args) >= 2 and isinstance(call.args[1], list)
+    }
+    assert status_calls["evt_del_tag1"][0] == "PROCESSED", (
+        f"Expected PROCESSED, got {status_calls['evt_del_tag1']}"
+    )
+    assert status_calls["evt_del_tag1"][1] is None
+    assert status_calls["evt_del_tag2"][0] == "PROCESSED", (
+        f"Expected PROCESSED, got {status_calls['evt_del_tag2']}"
+    )
+    assert status_calls["evt_del_tag2"][1] is None
+    assert processed == 2
+
+    with engine.connect() as conn:
+        t_3001 = conn.execute(
+            text("SELECT rb_local_deleted, updated_at FROM djmdMyTag WHERE ID = '3001';")
+        ).fetchone()
+        t_signed = conn.execute(
+            text("SELECT rb_local_deleted, updated_at FROM djmdMyTag WHERE ID = '-108819745';")
+        ).fetchone()
+        t_keep = conn.execute(
+            text("SELECT rb_local_deleted FROM djmdMyTag WHERE ID = '3999';")
+        ).fetchone()
+        assert t_3001[0] == 1 and t_3001[1]
+        assert t_signed[0] == 1 and t_signed[1]
+        assert t_keep[0] == 0
+
+        smt1 = conn.execute(
+            text("SELECT rb_local_deleted, updated_at FROM djmdSongMyTag WHERE ID = 'smt1';")
+        ).fetchone()
+        smt2 = conn.execute(
+            text("SELECT rb_local_deleted, updated_at FROM djmdSongMyTag WHERE ID = 'smt2';")
+        ).fetchone()
+        smt3 = conn.execute(
+            text("SELECT rb_local_deleted FROM djmdSongMyTag WHERE ID = 'smt3';")
+        ).fetchone()
+        assert smt1[0] == 1 and smt1[1]
+        assert smt2[0] == 1 and smt2[1]
+        assert smt3[0] == 0
+
+
+def test_apply_changelog_delete_tag_without_song_my_tag_table(tmp_path):
+    import json
+    from rekordbox_collection_manager.turso_sync import apply_changelog_events
+
+    db_file = tmp_path / "test_delete_tag_no_junction.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdMyTag (
+                ID VARCHAR(255) PRIMARY KEY,
+                Name VARCHAR(255),
+                ParentID VARCHAR(255),
+                Seq INTEGER,
+                rb_local_deleted INTEGER DEFAULT 0,
+                updated_at DATETIME
+            );
+        """))
+        conn.execute(text("""
+            INSERT INTO djmdMyTag (ID, Name, ParentID, Seq, rb_local_deleted)
+            VALUES ('3001', 'Peak Time', 'root', 1, 0);
+        """))
+
+    mock_client = MagicMock()
+    mock_client.execute.return_value = TursoQueryResult(
+        cols=["id", "action", "payload", "created_at"],
+        rows=[
+            ("evt_del_tag_no_smt", "DELETE_TAG", json.dumps({"tag_id": "3001"}), "2026-10-02T10:00:00Z"),
+        ],
+    )
+
+    processed = apply_changelog_events(engine, mock_client)
+
+    status_calls = {
+        call.args[1][3]: (call.args[1][0], call.args[1][2])
+        for call in mock_client.execute.call_args_list
+        if len(call.args) >= 2 and isinstance(call.args[1], list)
+    }
+    assert status_calls["evt_del_tag_no_smt"][0] == "PROCESSED", (
+        f"Expected PROCESSED, got {status_calls['evt_del_tag_no_smt']}"
+    )
+    assert status_calls["evt_del_tag_no_smt"][1] is None
+    assert processed == 1
+
+    with engine.connect() as conn:
+        deleted = conn.execute(
+            text("SELECT rb_local_deleted FROM djmdMyTag WHERE ID = '3001';")
+        ).scalar()
+        assert deleted == 1
+
+
+
