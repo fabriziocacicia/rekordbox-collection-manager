@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **db**: Remove `exportLibrary.db` (OneLibrary / USB export) support across core modules, CLI tools, backup/restore, and desktop GUI, enforcing `master.db`-only operation with explicit filename and schema rejection guardrails (#36)
 
+### Fixed
+
+- **db**: Audit and enforce Rekordbox 32-bit numeric `ID` and UUIDv4 `UUID` invariants across all database writers — add shared `generate_rekordbox_int32_id` / `is_valid_rekordbox_numeric_id` helpers in `utils.py`, fix `turso_sync` (`CREATE_PLAYLIST`, `ADD_TO_PLAYLIST`, `SET_TRACK_TAGS`, `CREATE_HISTORY_SESSION`), `history_import`, and `analytics` purge playlist inserts, and consolidate `playlists`, `tags`, `unbound_playlist`, and `replace_file` onto the shared generator (#39)
+
 ## [0.24.3] - 2026-12-08
 
 ### Fixed
