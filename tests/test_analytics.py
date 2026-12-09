@@ -277,6 +277,94 @@ class TestAnalyticsEngine(unittest.TestCase):
             self.assertEqual(len(sp_rows), 1)
             self.assertEqual(sp_rows[0][0], "t3")
 
+    def test_create_purge_playlist_enforces_int32_id_and_junction_uuids(self):
+        """Verify purge playlist creation uses 32-bit int ID on playlist and UUIDv4 on djmdSongPlaylist."""
+        import uuid as uuid_mod
+        from sqlalchemy import create_engine
+        from rekordbox_collection_manager.utils import (
+            REKORDBOX_INT32_ID_MAX,
+            REKORDBOX_INT32_ID_MIN,
+            is_valid_rekordbox_numeric_id,
+        )
+
+        eng = create_engine("sqlite:///:memory:")
+        with eng.begin() as conn:
+            conn.exec_driver_sql("""
+                CREATE TABLE djmdPlaylist (
+                    ID VARCHAR(255) PRIMARY KEY,
+                    Seq INTEGER,
+                    Name VARCHAR(255),
+                    Attribute INTEGER,
+                    ParentID VARCHAR(255),
+                    SmartList TEXT,
+                    UUID VARCHAR(255),
+                    rb_data_status INTEGER DEFAULT 0,
+                    rb_local_data_status INTEGER DEFAULT 0,
+                    rb_local_deleted INTEGER DEFAULT 0,
+                    rb_local_synced INTEGER DEFAULT 0,
+                    created_at DATETIME,
+                    updated_at DATETIME
+                );
+            """)
+            conn.exec_driver_sql("""
+                CREATE TABLE djmdSongPlaylist (
+                    ID VARCHAR(255) PRIMARY KEY,
+                    PlaylistID VARCHAR(255),
+                    ContentID VARCHAR(255),
+                    TrackNo INTEGER,
+                    UUID VARCHAR(255),
+                    rb_data_status INTEGER DEFAULT 0,
+                    rb_local_data_status INTEGER DEFAULT 0,
+                    rb_local_deleted INTEGER DEFAULT 0,
+                    rb_local_synced INTEGER DEFAULT 0,
+                    created_at DATETIME,
+                    updated_at DATETIME
+                );
+            """)
+
+        res = create_purge_playlist_in_rekordbox(
+            eng, "Purge Invariant Test", ["1001", "1002"], force=True
+        )
+        pl_id = str(res["id"])
+
+        with eng.connect() as conn:
+            pl_row = conn.exec_driver_sql(
+                "SELECT ID, ParentID, UUID, rb_data_status FROM djmdPlaylist WHERE ID = :pid;",
+                {"pid": pl_id},
+            ).fetchone()
+            self.assertIsNotNone(pl_row)
+            self.assertTrue(is_valid_rekordbox_numeric_id(pl_row[0]))
+            self.assertGreaterEqual(int(pl_row[0]), REKORDBOX_INT32_ID_MIN)
+            self.assertLessEqual(int(pl_row[0]), REKORDBOX_INT32_ID_MAX)
+            self.assertEqual(pl_row[1], "root")
+            self.assertEqual(uuid_mod.UUID(str(pl_row[2])).version, 4)
+            self.assertEqual(pl_row[3], 0)
+
+            sp_rows = conn.exec_driver_sql(
+                """
+                SELECT ID, ContentID, TrackNo, UUID, rb_data_status,
+                       rb_local_data_status, rb_local_deleted, rb_local_synced
+                FROM djmdSongPlaylist
+                WHERE PlaylistID = :pid
+                ORDER BY TrackNo ASC;
+                """,
+                {"pid": pl_id},
+            ).fetchall()
+            self.assertEqual(len(sp_rows), 2)
+            seen_ids = set()
+            for idx, expected_cid in enumerate(("1001", "1002"), 1):
+                sp_id, cid, t_no, sp_uuid, d_stat, ld_stat, l_del, l_sync = sp_rows[idx - 1]
+                self.assertEqual(uuid_mod.UUID(str(sp_id)).version, 4)
+                self.assertEqual(uuid_mod.UUID(str(sp_uuid)).version, 4)
+                seen_ids.add(str(sp_id))
+                self.assertEqual(cid, expected_cid)
+                self.assertEqual(t_no, idx)
+                self.assertEqual(d_stat, 0)
+                self.assertEqual(ld_stat, 0)
+                self.assertEqual(l_del, 0)
+                self.assertEqual(l_sync, 1)
+            self.assertEqual(len(seen_ids), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

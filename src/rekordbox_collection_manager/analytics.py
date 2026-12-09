@@ -15,6 +15,7 @@ import logging
 import math
 import os
 import re
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -1238,50 +1239,26 @@ def create_purge_playlist_in_rekordbox(
             return pl_info
 
         cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdSongPlaylist);").fetchall()}
-        has_id = "ID" in cols
-        has_del = "rb_local_deleted" in cols
-        has_created = "created_at" in cols
-        has_updated = "updated_at" in cols
-
-        # Find max ID or use UUID
-        max_id_val = 0
-        if has_id:
-            try:
-                row = conn.execute(text("SELECT MAX(CAST(ID AS INTEGER)) FROM djmdSongPlaylist;")).fetchone()
-                if row and row[0]:
-                    max_id_val = int(row[0])
-            except Exception:
-                max_id_val = 100000
 
         for track_no, cid in enumerate(track_ids, 1):
-            max_id_val += 1
-            col_names = ["PlaylistID", "ContentID", "TrackNo"]
-            placeholders = [":pid", ":cid", ":tno"]
-            params: Dict[str, Any] = {
-                "pid": pl_id,
-                "cid": cid,
-                "tno": track_no,
+            new_sp_id = str(uuid.uuid4())
+            record_data: Dict[str, Any] = {
+                "ID": new_sp_id,
+                "PlaylistID": pl_id,
+                "ContentID": cid,
+                "TrackNo": track_no,
+                "UUID": new_sp_id,
+                "rb_data_status": 0,
+                "rb_local_data_status": 0,
+                "rb_local_deleted": 0,
+                "rb_local_synced": 1,
+                "created_at": now_utc,
+                "updated_at": now_utc,
             }
-
-            if has_id:
-                col_names.append("ID")
-                placeholders.append(":id")
-                params["id"] = str(max_id_val)
-            if has_del:
-                col_names.append("rb_local_deleted")
-                placeholders.append(":del")
-                params["del"] = 0
-            if has_created:
-                col_names.append("created_at")
-                placeholders.append(":created_at")
-                params["created_at"] = now_utc
-            if has_updated:
-                col_names.append("updated_at")
-                placeholders.append(":updated_at")
-                params["updated_at"] = now_utc
-
-            sql = f"INSERT INTO djmdSongPlaylist ({', '.join(col_names)}) VALUES ({', '.join(placeholders)});"
-            conn.execute(text(sql), params)
+            insert_cols = [k for k in record_data if k in cols]
+            placeholders = [f":{k}" for k in insert_cols]
+            sql = f"INSERT INTO djmdSongPlaylist ({', '.join(insert_cols)}) VALUES ({', '.join(placeholders)});"
+            conn.execute(text(sql), {k: record_data[k] for k in insert_cols})
 
     return pl_info
 
