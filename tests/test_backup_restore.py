@@ -76,6 +76,74 @@ class TestBackupRestore(unittest.TestCase):
             saved_wal = Path(res["backup_folder"]) / "custom_master.db-wal"
             self.assertTrue(saved_wal.exists())
 
+    def test_create_backup_standalone_master_db_outside_default_pioneer_dir(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            fake_pioneer = root / "Library" / "Pioneer" / "rekordbox"
+            fake_pioneer.mkdir(parents=True)
+            (fake_pioneer / "master.db").write_text("DEFAULT_PIONEER_DB")
+            (fake_pioneer / "networkAnalyze6.db").write_text("PIONEER_EXTRA")
+
+            fake_appsupport = root / "Library" / "Application Support" / "Pioneer" / "rekordbox"
+            fake_appsupport.mkdir(parents=True)
+            (fake_appsupport / "rekordbox3.settings").write_text("SETTINGS")
+
+            standalone_dir = root / "custom_backup"
+            standalone_dir.mkdir()
+            (standalone_dir / "master.db").write_text("STANDALONE_MASTER_CONTENT")
+            (standalone_dir / "master.db-wal").write_text("STANDALONE_WAL")
+
+            backup_root = root / "Backups"
+
+            with patch("rekordbox_collection_manager.backup_restore.DEFAULT_PIONEER_DIR", fake_pioneer), \
+                 patch("rekordbox_collection_manager.backup_restore.DEFAULT_APPSUPPORT_DIR", fake_appsupport), \
+                 patch("rekordbox_collection_manager.backup_restore.is_rekordbox_running", return_value=False):
+                res = create_database_backup(
+                    db_path=str(standalone_dir / "master.db"),
+                    backup_dir=backup_root,
+                )
+
+            self.assertTrue(res["success"])
+            self.assertEqual(res["type"], "DB Snapshot")
+            backup_folder = Path(res["backup_folder"])
+            self.assertTrue(backup_folder.name.startswith("rekordbox_backup_"))
+            self.assertEqual(Path(res["db_path"]), backup_folder / "master.db")
+            self.assertEqual(Path(res["db_path"]).read_text(), "STANDALONE_MASTER_CONTENT")
+            self.assertEqual((backup_folder / "master.db-wal").read_text(), "STANDALONE_WAL")
+            self.assertFalse((backup_folder / "Pioneer_Library").exists())
+            self.assertFalse((backup_folder / "Application_Support").exists())
+
+    def test_create_backup_default_pioneer_master_db_full_library(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            root = Path(tmp_dir)
+            fake_pioneer = root / "Library" / "Pioneer" / "rekordbox"
+            fake_pioneer.mkdir(parents=True)
+            (fake_pioneer / "master.db").write_text("DEFAULT_PIONEER_DB")
+            (fake_pioneer / "networkAnalyze6.db").write_text("ANALYSIS")
+
+            fake_appsupport = root / "Library" / "Application Support" / "Pioneer" / "rekordbox"
+            fake_appsupport.mkdir(parents=True)
+            (fake_appsupport / "rekordbox3.settings").write_text("SETTINGS")
+
+            backup_root = root / "Backups"
+
+            with patch("rekordbox_collection_manager.backup_restore.DEFAULT_PIONEER_DIR", fake_pioneer), \
+                 patch("rekordbox_collection_manager.backup_restore.DEFAULT_APPSUPPORT_DIR", fake_appsupport), \
+                 patch("rekordbox_collection_manager.backup_restore.is_rekordbox_running", return_value=False):
+                res = create_database_backup(
+                    db_path=str(fake_pioneer / "master.db"),
+                    backup_dir=backup_root,
+                )
+
+            self.assertTrue(res["success"])
+            self.assertEqual(res["type"], "Full Library")
+            backup_folder = Path(res["backup_folder"])
+            self.assertTrue(backup_folder.name.startswith("rekordbox_mac_backup_"))
+            self.assertEqual(Path(res["db_path"]), backup_folder / "Pioneer_Library" / "master.db")
+            self.assertEqual((backup_folder / "Pioneer_Library" / "master.db").read_text(), "DEFAULT_PIONEER_DB")
+            self.assertEqual((backup_folder / "Pioneer_Library" / "networkAnalyze6.db").read_text(), "ANALYSIS")
+            self.assertEqual((backup_folder / "Application_Support" / "rekordbox3.settings").read_text(), "SETTINGS")
+
     def test_create_backup_rejects_export_library_db(self):
         with tempfile.TemporaryDirectory() as tmp_dir:
             root = Path(tmp_dir)
