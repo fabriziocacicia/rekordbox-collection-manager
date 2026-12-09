@@ -30,7 +30,7 @@ class TestUnboundPlaylistBackend(unittest.TestCase):
                     UUID VARCHAR(255),
                     created_at TEXT,
                     updated_at TEXT,
-                    rb_data_status INTEGER DEFAULT 0,
+                    rb_data_status INTEGER DEFAULT -1,
                     rb_local_deleted INTEGER DEFAULT 0,
                     rb_local_synced INTEGER DEFAULT 0,
                     rb_local_data_status INTEGER DEFAULT 0
@@ -45,7 +45,7 @@ class TestUnboundPlaylistBackend(unittest.TestCase):
                     UUID VARCHAR(255),
                     created_at TEXT,
                     updated_at TEXT,
-                    rb_data_status INTEGER DEFAULT 0,
+                    rb_data_status INTEGER DEFAULT -1,
                     rb_local_deleted INTEGER DEFAULT 0,
                     rb_local_synced INTEGER DEFAULT 0,
                     rb_local_data_status INTEGER DEFAULT 0
@@ -396,13 +396,19 @@ class TestUnboundPlaylistBackend(unittest.TestCase):
             self.assertEqual(targets, {"t2", "t4"})
 
     def test_ensure_unbound_playlist_generates_uint32_numeric_id_and_uuid(self):
-        """Verify πagged-Unbound gets a positive 32-bit numeric ID, valid UUID, and rb_data_status=0."""
+        """Verify πagged-Unbound gets a positive 32-bit numeric ID, valid UUIDv4, and rb_data_status=0."""
+        from rekordbox_collection_manager.utils import (
+            REKORDBOX_INT32_ID_MAX,
+            REKORDBOX_INT32_ID_MIN,
+            is_valid_rekordbox_numeric_id,
+        )
+
         with self.engine.begin() as conn:
             pl_id = ensure_unbound_playlist_exists(conn)
-            self.assertTrue(pl_id.isdigit(), f"Expected numeric ID, got {pl_id!r}")
+            self.assertTrue(is_valid_rekordbox_numeric_id(pl_id), f"Expected numeric ID, got {pl_id!r}")
             pl_num = int(pl_id)
-            self.assertGreaterEqual(pl_num, 1)
-            self.assertLessEqual(pl_num, 2_147_483_647)
+            self.assertGreaterEqual(pl_num, REKORDBOX_INT32_ID_MIN)
+            self.assertLessEqual(pl_num, REKORDBOX_INT32_ID_MAX)
 
             row = conn.execute(
                 text("SELECT UUID, rb_data_status FROM djmdPlaylist WHERE ID = :pid;"),
@@ -410,7 +416,7 @@ class TestUnboundPlaylistBackend(unittest.TestCase):
             ).fetchone()
             self.assertIsNotNone(row)
             self.assertIsNotNone(row[0])
-            uuid.UUID(str(row[0]))
+            self.assertEqual(uuid.UUID(str(row[0])).version, 4)
             self.assertEqual(row[1], 0)
 
     @patch("rekordbox_collection_manager.unbound_playlist.create_database_backup")
@@ -429,11 +435,40 @@ class TestUnboundPlaylistBackend(unittest.TestCase):
             ).fetchall()
             self.assertEqual(len(rows), 2)
             for row in rows:
-                uuid.UUID(str(row[0]))
+                self.assertEqual(uuid.UUID(str(row[0])).version, 4)
                 self.assertTrue(str(row[1]).isdigit())
                 self.assertIsNotNone(row[2])
-                uuid.UUID(str(row[2]))
+                self.assertEqual(uuid.UUID(str(row[2])).version, 4)
+                self.assertEqual(str(row[0]), str(row[2]))
                 self.assertEqual(row[3], 0)
+
+    @patch("rekordbox_collection_manager.unbound_playlist.create_database_backup")
+    @patch("rekordbox_collection_manager.unbound_playlist.is_rekordbox_running", return_value=False)
+    def test_reconcile_reactivates_soft_deleted_song_playlist_with_uuid_and_status(
+        self, mock_rb_running, mock_backup
+    ):
+        """Verify reactivated djmdSongPlaylist rows reset rb_data_status=0 and backfill empty UUID."""
+        with self.engine.begin() as conn:
+            pl_id = ensure_unbound_playlist_exists(conn)
+            conn.execute(
+                text("""
+                    INSERT INTO djmdSongPlaylist (ID, PlaylistID, ContentID, TrackNo, UUID, rb_data_status, rb_local_deleted)
+                    VALUES (:sp_id, :pid, 't2', 1, '', 2, 1);
+                """),
+                {"sp_id": str(uuid.uuid4()), "pid": pl_id},
+            )
+
+        reconcile_unbound_playlist(engine=self.engine, force=True, create_backup=False)
+
+        with self.engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT UUID, rb_data_status, rb_local_deleted FROM djmdSongPlaylist WHERE PlaylistID = :pid AND ContentID = 't2';"),
+                {"pid": pl_id},
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(uuid.UUID(str(row[0])).version, 4)
+            self.assertEqual(row[1], 0)
+            self.assertEqual(row[2], 0)
 
     @patch("rekordbox_collection_manager.unbound_playlist.open_database")
     @patch("rekordbox_collection_manager.unbound_playlist.create_database_backup")

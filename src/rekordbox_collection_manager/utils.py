@@ -168,7 +168,7 @@ _resolve_tag_matching_ids = resolve_tag_matching_ids
 REKORDBOX_INT32_ID_MIN = 100_000_000
 REKORDBOX_INT32_ID_MAX = 2_147_483_647
 REKORDBOX_UINT32_ID_MAX = 4_294_967_295
-_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_SQL_IDENTIFIER_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
 def is_valid_rekordbox_numeric_id(value: Any) -> bool:
@@ -197,7 +197,7 @@ def generate_rekordbox_int32_id(
         raise ValueError(f"Invalid SQL table identifier: {table!r}")
     if not _SQL_IDENTIFIER_RE.match(id_col):
         raise ValueError(f"Invalid SQL column identifier: {id_col!r}")
-    if max_attempts < 1:
+    if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or max_attempts < 1:
         raise ValueError(f"max_attempts must be >= 1, got {max_attempts}")
 
     span = REKORDBOX_INT32_ID_MAX - REKORDBOX_INT32_ID_MIN + 1

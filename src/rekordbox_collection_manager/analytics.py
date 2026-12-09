@@ -1239,8 +1239,9 @@ def create_purge_playlist_in_rekordbox(
             return pl_info
 
         cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(djmdSongPlaylist);").fetchall()}
+        unique_track_ids = list(dict.fromkeys(track_ids))
 
-        for track_no, cid in enumerate(track_ids, 1):
+        for track_no, cid in enumerate(unique_track_ids, 1):
             new_sp_id = str(uuid.uuid4())
             record_data: Dict[str, Any] = {
                 "ID": new_sp_id,

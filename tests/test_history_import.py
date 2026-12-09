@@ -441,7 +441,7 @@ class TestHistoryImport(unittest.TestCase):
                     Title VARCHAR(255),
                     UUID VARCHAR(255),
                     DJPlayCount INTEGER DEFAULT 0,
-                    rb_data_status INTEGER DEFAULT 0,
+                    rb_data_status INTEGER DEFAULT -1,
                     rb_local_data_status INTEGER DEFAULT 0,
                     rb_local_deleted INTEGER DEFAULT 0,
                     created_at DATETIME,
@@ -457,7 +457,7 @@ class TestHistoryImport(unittest.TestCase):
                     DateCreated VARCHAR(255),
                     UUID VARCHAR(255),
                     Seq INTEGER,
-                    rb_data_status INTEGER DEFAULT 0,
+                    rb_data_status INTEGER DEFAULT -1,
                     rb_local_data_status INTEGER DEFAULT 0,
                     rb_local_deleted INTEGER DEFAULT 0,
                     rb_local_synced INTEGER DEFAULT 0,
@@ -472,7 +472,7 @@ class TestHistoryImport(unittest.TestCase):
                     ContentID VARCHAR(255),
                     TrackNo INTEGER,
                     UUID VARCHAR(255),
-                    rb_data_status INTEGER DEFAULT 0,
+                    rb_data_status INTEGER DEFAULT -1,
                     rb_local_data_status INTEGER DEFAULT 0,
                     rb_local_deleted INTEGER DEFAULT 0,
                     rb_local_synced INTEGER DEFAULT 0,
@@ -541,23 +541,26 @@ class TestHistoryImport(unittest.TestCase):
 
         with cur_eng.connect() as conn:
             row = conn.exec_driver_sql(
-                "SELECT ID, UUID FROM djmdHistory WHERE Name = 'HISTORY 2026-02-14 @ Club';"
+                "SELECT ID, UUID, rb_data_status FROM djmdHistory WHERE Name = 'HISTORY 2026-02-14 @ Club';"
             ).fetchone()
             self.assertIsNotNone(row)
-            new_hid, new_uuid = str(row[0]), str(row[1])
+            new_hid, new_uuid, h_status = str(row[0]), str(row[1]), row[2]
             self.assertNotEqual(new_hid, "500000123")
             self.assertTrue(is_valid_rekordbox_numeric_id(new_hid))
             self.assertGreaterEqual(int(new_hid), REKORDBOX_INT32_ID_MIN)
             self.assertLessEqual(int(new_hid), REKORDBOX_INT32_ID_MAX)
             self.assertEqual(uuid_mod.UUID(new_uuid).version, 4)
+            self.assertEqual(h_status, 0)
 
             sh_row = conn.exec_driver_sql(
-                "SELECT ID, HistoryID, UUID FROM djmdSongHistory;"
+                "SELECT ID, HistoryID, UUID, rb_data_status FROM djmdSongHistory;"
             ).fetchone()
             self.assertIsNotNone(sh_row)
             self.assertEqual(uuid_mod.UUID(str(sh_row[0])).version, 4)
             self.assertEqual(str(sh_row[1]), new_hid)
             self.assertEqual(uuid_mod.UUID(str(sh_row[2])).version, 4)
+            self.assertEqual(str(sh_row[0]), str(sh_row[2]))
+            self.assertEqual(sh_row[3], 0)
 
     def test_placeholder_content_collision_and_non_numeric_id_use_int32_id(self):
         import uuid as uuid_mod
@@ -637,40 +640,44 @@ class TestHistoryImport(unittest.TestCase):
 
         with cur_eng.connect() as conn:
             h_row = conn.exec_driver_sql(
-                "SELECT ID, UUID FROM djmdHistory WHERE Name = 'HISTORY 2026-03-01';"
+                "SELECT ID, UUID, rb_data_status FROM djmdHistory WHERE Name = 'HISTORY 2026-03-01';"
             ).fetchone()
             self.assertIsNotNone(h_row)
-            hid, huuid = str(h_row[0]), str(h_row[1])
+            hid, huuid, h_status = str(h_row[0]), str(h_row[1]), h_row[2]
             self.assertNotEqual(hid, "legacy-uuid-session")
             self.assertTrue(is_valid_rekordbox_numeric_id(hid))
             self.assertGreaterEqual(int(hid), REKORDBOX_INT32_ID_MIN)
             self.assertLessEqual(int(hid), REKORDBOX_INT32_ID_MAX)
             self.assertEqual(uuid_mod.UUID(huuid).version, 4)
+            self.assertEqual(h_status, 0)
 
             p_rows = conn.exec_driver_sql(
-                "SELECT ID, Title, UUID FROM djmdContent WHERE ID != '700000456' ORDER BY Title;"
+                "SELECT ID, Title, UUID, rb_data_status FROM djmdContent WHERE ID != '700000456' ORDER BY Title;"
             ).fetchall()
             self.assertEqual(len(p_rows), 2)
             created_cids = set()
-            for cid, _, cuuid in p_rows:
+            for cid, _, cuuid, c_status in p_rows:
                 cid_str = str(cid)
                 self.assertNotIn(cid_str, ("700000456", "0e5b7510-0788-462c-a3bf-4a61552f4d34"))
                 self.assertTrue(is_valid_rekordbox_numeric_id(cid_str))
                 self.assertGreaterEqual(int(cid_str), REKORDBOX_INT32_ID_MIN)
                 self.assertLessEqual(int(cid_str), REKORDBOX_INT32_ID_MAX)
                 self.assertEqual(uuid_mod.UUID(str(cuuid)).version, 4)
+                self.assertEqual(c_status, 0)
                 created_cids.add(cid_str)
             self.assertEqual(len(created_cids), 2)
 
             sh_rows = conn.exec_driver_sql(
-                "SELECT ID, HistoryID, ContentID, UUID FROM djmdSongHistory;"
+                "SELECT ID, HistoryID, ContentID, UUID, rb_data_status FROM djmdSongHistory;"
             ).fetchall()
             self.assertEqual(len(sh_rows), 2)
-            for sh_id, sh_hid, sh_cid, sh_uuid in sh_rows:
+            for sh_id, sh_hid, sh_cid, sh_uuid, sh_status in sh_rows:
                 self.assertEqual(uuid_mod.UUID(str(sh_id)).version, 4)
                 self.assertEqual(str(sh_hid), hid)
                 self.assertIn(str(sh_cid), created_cids)
                 self.assertEqual(uuid_mod.UUID(str(sh_uuid)).version, 4)
+                self.assertEqual(str(sh_id), str(sh_uuid))
+                self.assertEqual(sh_status, 0)
 
     def test_create_new_history_and_placeholder_preserve_valid_non_colliding_numeric_ids(self):
         import uuid as uuid_mod
@@ -724,16 +731,18 @@ class TestHistoryImport(unittest.TestCase):
 
         with cur_eng.connect() as conn:
             h_row = conn.exec_driver_sql(
-                "SELECT ID, UUID FROM djmdHistory WHERE ID = '3781003514';"
+                "SELECT ID, UUID, rb_data_status FROM djmdHistory WHERE ID = '3781003514';"
             ).fetchone()
             self.assertIsNotNone(h_row)
             self.assertEqual(uuid_mod.UUID(str(h_row[1])).version, 4)
+            self.assertEqual(h_row[2], 0)
 
             c_row = conn.exec_driver_sql(
-                "SELECT ID, UUID FROM djmdContent WHERE ID = '3999000111';"
+                "SELECT ID, UUID, rb_data_status FROM djmdContent WHERE ID = '3999000111';"
             ).fetchone()
             self.assertIsNotNone(c_row)
             self.assertEqual(uuid_mod.UUID(str(c_row[1])).version, 4)
+            self.assertEqual(c_row[2], 0)
 
 
 if __name__ == "__main__":

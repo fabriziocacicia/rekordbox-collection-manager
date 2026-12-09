@@ -1048,12 +1048,18 @@ class TestUtils(unittest.TestCase):
         engine = create_engine("sqlite:///:memory:")
         with engine.begin() as conn:
             conn.exec_driver_sql("CREATE TABLE djmdPlaylist (ID VARCHAR(255) PRIMARY KEY);")
-            for bad_table in ("djmdPlaylist; DROP TABLE djmdContent", "", "123bad"):
+            for bad_table in ("djmdPlaylist; DROP TABLE djmdContent", "", "123bad", "djmdPlaylist\n"):
                 with self.subTest(bad_table=bad_table):
                     with self.assertRaises(ValueError):
                         generate_rekordbox_int32_id(conn, bad_table)
-            with self.assertRaises(ValueError):
-                generate_rekordbox_int32_id(conn, "djmdPlaylist", id_col="ID; --")
+            for bad_col in ("ID; --", "ID\n"):
+                with self.subTest(bad_col=bad_col):
+                    with self.assertRaises(ValueError):
+                        generate_rekordbox_int32_id(conn, "djmdPlaylist", id_col=bad_col)
+            for bad_attempts in (0, -1, True):
+                with self.subTest(bad_attempts=bad_attempts):
+                    with self.assertRaises(ValueError):
+                        generate_rekordbox_int32_id(conn, "djmdPlaylist", max_attempts=bad_attempts)
 
 
 if __name__ == "__main__":

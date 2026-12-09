@@ -784,7 +784,7 @@ class TestCreateTag(unittest.TestCase):
                     Attribute INTEGER DEFAULT 0,
                     ParentID VARCHAR(255),
                     UUID VARCHAR(255),
-                    rb_data_status INTEGER DEFAULT 0,
+                    rb_data_status INTEGER DEFAULT -1,
                     rb_local_data_status INTEGER DEFAULT 0,
                     rb_local_deleted INTEGER DEFAULT 0,
                     rb_local_synced INTEGER DEFAULT 0,
@@ -816,8 +816,9 @@ class TestCreateTag(unittest.TestCase):
                 VALUES 
                     ('101', 1, 'Techno', 0, '1', 'uuid-t1', 0, '2026-01-01', '2026-01-01'),
                     ('102', 2, 'House', 0, '1', 'uuid-t2', 0, '2026-01-01', '2026-01-01'),
-                    ('103', 3, 'Trance', 0, '1', 'uuid-t3', 1, '2026-01-01', '2026-01-01');
+                    ('103', 3, 'Trance', 0, '1', '', 1, '2026-01-01', '2026-01-01');
             """)
+            conn.exec_driver_sql("UPDATE djmdMyTag SET rb_data_status = 2 WHERE ID = '103';")
 
     def test_fetch_tag_categories(self):
         cats = fetch_tag_categories(self.engine)
@@ -847,7 +848,7 @@ class TestCreateTag(unittest.TestCase):
         # Verify persisted in database
         with self.engine.connect() as conn:
             row = conn.exec_driver_sql(
-                "SELECT ID, Name, ParentID, Seq, Attribute, rb_local_deleted, UUID FROM djmdMyTag WHERE ID = :id;",
+                "SELECT ID, Name, ParentID, Seq, Attribute, rb_local_deleted, UUID, rb_data_status FROM djmdMyTag WHERE ID = :id;",
                 {"id": result["id"]},
             ).fetchone()
             self.assertIsNotNone(row)
@@ -857,6 +858,7 @@ class TestCreateTag(unittest.TestCase):
             self.assertEqual(row[4], 0)  # Attribute 0 = tag
             self.assertEqual(row[5], 0)  # Active
             self.assertEqual(uuid_mod.UUID(str(row[6])).version, 4)
+            self.assertEqual(row[7], 0)
 
     def test_create_tag_by_category_id(self):
         result = create_tag(self.engine, name="Peak Time", parent_id_or_name="4")
@@ -885,7 +887,9 @@ class TestCreateTag(unittest.TestCase):
         self.assertIn("already exists", str(ctx.exception).lower())
 
     def test_create_tag_reactivates_soft_deleted(self):
-        # 'Trance' is soft-deleted with ID 103
+        import uuid as uuid_mod
+
+        # 'Trance' is soft-deleted with ID 103, rb_data_status=2, and empty UUID
         result = create_tag(self.engine, name="Trance", parent_id_or_name="Style")
         self.assertEqual(result["id"], "103")
         self.assertTrue(result["reactivated"])
@@ -893,10 +897,12 @@ class TestCreateTag(unittest.TestCase):
 
         with self.engine.connect() as conn:
             row = conn.exec_driver_sql(
-                "SELECT rb_local_deleted, ParentID FROM djmdMyTag WHERE ID = '103';"
+                "SELECT rb_local_deleted, ParentID, rb_data_status, UUID FROM djmdMyTag WHERE ID = '103';"
             ).fetchone()
             self.assertEqual(row[0], 0, "Should be reactivated")
             self.assertEqual(row[1], "4")
+            self.assertEqual(row[2], 0, "Reactivation should reset rb_data_status to 0")
+            self.assertEqual(uuid_mod.UUID(str(row[3])).version, 4)
 
     def test_create_tag_dialog_ui(self):
         dlg = CreateTagDialog(

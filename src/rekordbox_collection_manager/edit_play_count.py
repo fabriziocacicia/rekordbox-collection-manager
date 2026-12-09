@@ -1004,6 +1004,11 @@ def add_track_to_playlist(
                 # Reactivate soft-deleted row
                 update_parts = ["rb_local_deleted = 0"]
                 params: Dict[str, Any] = {"id": entry_id}
+                if "UUID" in sp_cols:
+                    update_parts.append("UUID = COALESCE(NULLIF(TRIM(UUID), ''), :uuid)")
+                    params["uuid"] = str(uuid.uuid4())
+                if "rb_data_status" in sp_cols:
+                    update_parts.append("rb_data_status = 0")
                 if "updated_at" in sp_cols:
                     update_parts.append("updated_at = :now")
                     params["now"] = now_utc
@@ -1212,6 +1217,11 @@ def add_track_to_tag(
                 # Reactivate soft-deleted row
                 update_parts = ["rb_local_deleted = 0"]
                 params = {"id": entry_id}
+                if "UUID" in smt_cols:
+                    update_parts.append("UUID = COALESCE(NULLIF(TRIM(UUID), ''), :uuid)")
+                    params["uuid"] = str(uuid.uuid4())
+                if "rb_data_status" in smt_cols:
+                    update_parts.append("rb_data_status = 0")
                 if "updated_at" in smt_cols:
                     update_parts.append("updated_at = :now")
                     params["now"] = now_utc

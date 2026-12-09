@@ -104,7 +104,7 @@ def ensure_unbound_playlist_exists(conn: Connection) -> str:
                 update_fields.append("updated_at = :now")
                 params["now"] = now_utc
             if "UUID" in pl_cols:
-                update_fields.append("UUID = COALESCE(UUID, :uuid)")
+                update_fields.append("UUID = COALESCE(NULLIF(TRIM(UUID), ''), :uuid)")
                 params["uuid"] = str(uuid.uuid4())
             if "rb_data_status" in pl_cols:
                 update_fields.append("rb_data_status = 0")
@@ -392,6 +392,11 @@ def reconcile_unbound_playlist(
                     sp_id = current_map[cid][0]
                     react_updates = ["rb_local_deleted = 0", "TrackNo = :tno"]
                     params_react: Dict[str, Any] = {"tno": max_track_no, "sp_id": sp_id}
+                    if "UUID" in sp_cols:
+                        react_updates.append("UUID = COALESCE(NULLIF(TRIM(UUID), ''), :uuid)")
+                        params_react["uuid"] = str(uuid.uuid4())
+                    if "rb_data_status" in sp_cols:
+                        react_updates.append("rb_data_status = 0")
                     if "updated_at" in sp_cols:
                         react_updates.append("updated_at = :now")
                         params_react["now"] = now_utc
@@ -418,7 +423,7 @@ def reconcile_unbound_playlist(
                     if "UUID" in sp_cols:
                         insert_cols.append("UUID")
                         insert_vals.append(":uuid")
-                        params_ins["uuid"] = str(uuid.uuid4())
+                        params_ins["uuid"] = new_sp_id
                     if "created_at" in sp_cols:
                         insert_cols.append("created_at")
                         insert_vals.append(":now")

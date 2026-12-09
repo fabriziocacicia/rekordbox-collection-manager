@@ -892,7 +892,7 @@ class TestReplaceFileBackend(unittest.TestCase):
                         Name VARCHAR(255),
                         {extra_cols}
                         UUID VARCHAR(255),
-                        rb_data_status INTEGER DEFAULT 0,
+                        rb_data_status INTEGER DEFAULT -1,
                         rb_local_data_status INTEGER DEFAULT 0,
                         rb_local_deleted INTEGER DEFAULT 0,
                         rb_local_synced INTEGER DEFAULT 0,

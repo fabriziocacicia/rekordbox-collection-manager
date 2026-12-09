@@ -811,7 +811,7 @@ class TestEditPlayCount(unittest.TestCase):
                     ContentID VARCHAR(255),
                     TrackNo INTEGER,
                     UUID VARCHAR(255),
-                    rb_data_status INTEGER DEFAULT 0,
+                    rb_data_status INTEGER DEFAULT -1,
                     rb_local_data_status INTEGER DEFAULT 0,
                     rb_local_deleted INTEGER DEFAULT 0,
                     rb_local_synced INTEGER DEFAULT 0,
@@ -835,7 +835,7 @@ class TestEditPlayCount(unittest.TestCase):
                     ContentID VARCHAR(255),
                     TrackNo INTEGER,
                     UUID VARCHAR(255),
-                    rb_data_status INTEGER DEFAULT 0,
+                    rb_data_status INTEGER DEFAULT -1,
                     rb_local_data_status INTEGER DEFAULT 0,
                     rb_local_deleted INTEGER DEFAULT 0,
                     rb_local_synced INTEGER DEFAULT 0,
@@ -869,6 +869,33 @@ class TestEditPlayCount(unittest.TestCase):
             self.assertEqual(uuid_mod.UUID(str(smt_row[0])).version, 4)
             self.assertEqual(uuid_mod.UUID(str(smt_row[1])).version, 4)
             self.assertEqual(smt_row[2], 0)
+
+        # Reactivating soft-deleted junction rows should reset rb_data_status=0 and backfill empty UUIDs
+        with eng.begin() as conn:
+            conn.exec_driver_sql(
+                "UPDATE djmdSongPlaylist SET rb_local_deleted = 1, rb_data_status = 2, UUID = '' WHERE PlaylistID = '100000001';"
+            )
+            conn.exec_driver_sql(
+                "UPDATE djmdSongMyTag SET rb_local_deleted = 1, rb_data_status = 2, UUID = '' WHERE MyTagID = '100000002';"
+            )
+
+        self.assertTrue(add_track_to_playlist(eng, "100000010", "100000001"))
+        self.assertTrue(add_track_to_tag(eng, "100000010", "100000002"))
+
+        with eng.connect() as conn:
+            sp_react = conn.exec_driver_sql(
+                "SELECT UUID, rb_data_status, rb_local_deleted FROM djmdSongPlaylist WHERE PlaylistID = '100000001';"
+            ).fetchone()
+            self.assertEqual(uuid_mod.UUID(str(sp_react[0])).version, 4)
+            self.assertEqual(sp_react[1], 0)
+            self.assertEqual(sp_react[2], 0)
+
+            smt_react = conn.exec_driver_sql(
+                "SELECT UUID, rb_data_status, rb_local_deleted FROM djmdSongMyTag WHERE MyTagID = '100000002';"
+            ).fetchone()
+            self.assertEqual(uuid_mod.UUID(str(smt_react[0])).version, 4)
+            self.assertEqual(smt_react[1], 0)
+            self.assertEqual(smt_react[2], 0)
 
 
 if __name__ == "__main__":

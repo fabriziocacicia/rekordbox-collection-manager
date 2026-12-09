@@ -298,7 +298,7 @@ class TestAnalyticsEngine(unittest.TestCase):
                     ParentID VARCHAR(255),
                     SmartList TEXT,
                     UUID VARCHAR(255),
-                    rb_data_status INTEGER DEFAULT 0,
+                    rb_data_status INTEGER DEFAULT -1,
                     rb_local_data_status INTEGER DEFAULT 0,
                     rb_local_deleted INTEGER DEFAULT 0,
                     rb_local_synced INTEGER DEFAULT 0,
@@ -313,7 +313,7 @@ class TestAnalyticsEngine(unittest.TestCase):
                     ContentID VARCHAR(255),
                     TrackNo INTEGER,
                     UUID VARCHAR(255),
-                    rb_data_status INTEGER DEFAULT 0,
+                    rb_data_status INTEGER DEFAULT -1,
                     rb_local_data_status INTEGER DEFAULT 0,
                     rb_local_deleted INTEGER DEFAULT 0,
                     rb_local_synced INTEGER DEFAULT 0,
@@ -323,7 +323,7 @@ class TestAnalyticsEngine(unittest.TestCase):
             """)
 
         res = create_purge_playlist_in_rekordbox(
-            eng, "Purge Invariant Test", ["1001", "1002"], force=True
+            eng, "Purge Invariant Test", ["1001", "1002", "1001"], force=True
         )
         pl_id = str(res["id"])
 

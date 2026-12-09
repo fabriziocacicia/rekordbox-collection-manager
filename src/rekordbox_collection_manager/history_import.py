@@ -890,12 +890,13 @@ def execute_history_merge_plan(
                     continue
 
                 # Insert into djmdSongHistory
+                new_sh_id = str(uuid.uuid4())
                 sh_data = {
-                    "ID": str(uuid.uuid4()),
+                    "ID": new_sh_id,
                     "HistoryID": target_hid,
                     "ContentID": content_id_to_link,
                     "TrackNo": t.track_no,
-                    "UUID": str(uuid.uuid4()),
+                    "UUID": new_sh_id,
                     "rb_data_status": 0,
                     "rb_local_data_status": 0,
                     "rb_local_deleted": 0,

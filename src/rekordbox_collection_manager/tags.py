@@ -817,6 +817,11 @@ def create_tag(
                 }
                 if has_rb_del:
                     update_fields.append("rb_local_deleted = 0")
+                if "UUID" in tag_cols:
+                    update_fields.append("UUID = COALESCE(NULLIF(TRIM(UUID), ''), :uuid)")
+                    params["uuid"] = str(uuid.uuid4())
+                if "rb_data_status" in tag_cols:
+                    update_fields.append("rb_data_status = 0")
                 if "updated_at" in tag_cols:
                     update_fields.append("updated_at = :now")
                     params["now"] = now_utc
