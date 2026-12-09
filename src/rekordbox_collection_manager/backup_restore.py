@@ -163,7 +163,11 @@ def create_database_backup(
     out_root.mkdir(parents=True, exist_ok=True)
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    is_default_pioneer = DEFAULT_PIONEER_DIR.resolve() in target_db.resolve().parents or target_db.name == "master.db"
+    resolved_target = target_db.resolve()
+    is_default_pioneer = (
+        resolved_target.parent == DEFAULT_PIONEER_DIR.resolve()
+        and resolved_target.name == "master.db"
+    )
 
     if is_default_pioneer and DEFAULT_PIONEER_DIR.is_dir():
         backup_folder = out_root / f"rekordbox_mac_backup_{timestamp}"

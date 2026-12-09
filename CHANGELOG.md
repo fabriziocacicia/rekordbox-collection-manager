@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **backup**: Prevent `create_database_backup()` from triggering a full `DEFAULT_PIONEER_DIR` library backup when backing up a standalone `master.db` copy outside the default Pioneer directory (#44)
 - **sync**: Fix `NameError` in `apply_changelog_events()` when processing mobile `DELETE_PLAYLIST` and `DELETE_TAG` events by populating `existing_tables` once per transaction and using `resolve_tag_matching_ids` for 32-bit signed/unsigned tag ID matching (#43)
 - **sync**: Prune stale remote `playlists` and `playlist_tracks` (including orphaned rows) during Turso cloud export when playlists are deleted or replaced locally, with parameterized chunked deletes and safety guards against empty snapshots, missing tables, and cancelled exports (#40)
 - **db**: Audit and enforce Rekordbox 32-bit numeric `ID` and UUIDv4 `UUID` invariants across all database writers — add shared `generate_rekordbox_int32_id` / `is_valid_rekordbox_numeric_id` helpers in `utils.py`, fix `turso_sync` (`CREATE_PLAYLIST`, `ADD_TO_PLAYLIST`, `SET_TRACK_TAGS`, `CREATE_HISTORY_SESSION`), `history_import`, and `analytics` purge playlist inserts, and consolidate `playlists`, `tags`, `unbound_playlist`, and `replace_file` onto the shared generator (#39)
