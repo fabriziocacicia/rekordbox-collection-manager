@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **gui**: Prompt `confirm_unsaved_changes()` on the active view before switching databases in `_on_browse_db()`, and reload `restored_path` with post-restore Turso cloud sync scoped to the restore loader and deferred until `_on_db_loaded()` completes (#45)
 - **backup**: Prevent `create_database_backup()` from triggering a full `DEFAULT_PIONEER_DIR` library backup when backing up a standalone `master.db` copy outside the default Pioneer directory (#44)
 - **sync**: Fix `NameError` in `apply_changelog_events()` when processing mobile `DELETE_PLAYLIST` and `DELETE_TAG` events by populating `existing_tables` once per transaction and using `resolve_tag_matching_ids` for 32-bit signed/unsigned tag ID matching (#43)
 - **sync**: Prune stale remote `playlists` and `playlist_tracks` (including orphaned rows) during Turso cloud export when playlists are deleted or replaced locally, with parameterized chunked deletes and safety guards against empty snapshots, missing tables, and cancelled exports (#40)
