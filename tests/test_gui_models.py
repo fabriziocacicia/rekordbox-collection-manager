@@ -99,7 +99,7 @@ class TestDatabaseHelpers(unittest.TestCase):
         self.assertEqual(new_val, 0)
 
     def test_batch_update_history_records(self):
-        records = fetch_history_records(self.engine, "djmdHistory")
+        records = fetch_history_records(self.engine)
         self.assertEqual(len(records), 2)
 
         updates = [
@@ -118,7 +118,7 @@ class TestDatabaseHelpers(unittest.TestCase):
         stats = batch_update_history_records(self.engine, updates, auto_realign=True)
         self.assertEqual(stats["updated_count"], 2)
 
-        updated_records = fetch_history_records(self.engine, "djmdHistory")
+        updated_records = fetch_history_records(self.engine)
         names = {r["name"] for r in updated_records}
         self.assertIn("HISTORY 2026-08-12 @ Fabric", names)
         self.assertIn("HISTORY 2026-09-05 @ Amnesia", names)
@@ -154,7 +154,7 @@ class TestHistoryView(unittest.TestCase):
                     ('h1', 'HISTORY 2026-08-10', '202608', 0, '2026-08-10', 1, 0),
                     ('h2', 'HISTORY 2026-08-20 @ Space', '202608', 0, '2026-08-20', 2, 0);
             """)
-        self.records = fetch_history_records(self.engine, "djmdHistory")
+        self.records = fetch_history_records(self.engine)
         self.view = HistoryView()
         self.view.set_data(self.engine, self.records)
 
@@ -1589,7 +1589,6 @@ class TestMainWindowDbBadge(unittest.TestCase):
                 path="/path/to/rekordbox/master.db",
                 history_records=[],
                 total_tracks=0,
-                table_format="djmdHistory",
             )
         self.assertIn("master.db", self.window.db_label.text())
         self.assertIn("rekordbox/", self.window.db_label.text())
@@ -1600,6 +1599,114 @@ class TestMainWindowDbBadge(unittest.TestCase):
             self.window._on_db_error("Connection failed")
         self.assertIn("DB Error", self.window.db_label.text())
         self.assertIn("Connection failed", self.window.db_badge.toolTip())
+
+    def test_browse_db_rejects_export_library_preserves_active_db(self):
+        from PySide6.QtWidgets import QFileDialog
+
+        active_engine = create_engine("sqlite:///:memory:")
+        active_path = "/path/to/rekordbox/master.db"
+        with patch.object(self.window.history_view, "set_data"), \
+             patch.object(self.window.tracks_view, "set_engine"), \
+             patch.object(self.window.playlists_view, "set_engine"), \
+             patch.object(self.window.tags_view, "set_engine"), \
+             patch.object(self.window.play_count_view, "set_engine"), \
+             patch.object(self.window.replace_file_view, "set_engine"), \
+             patch.object(self.window.analytics_view, "set_engine"), \
+             patch.object(self.window, "trigger_sync"):
+            self.window._on_db_loaded(
+                engine=active_engine,
+                path=active_path,
+                history_records=[],
+                total_tracks=12,
+            )
+
+        with patch.object(
+            QFileDialog,
+            "getOpenFileName",
+            return_value=("/Volumes/USB/PIONEER/rekordbox/exportLibrary.db", ""),
+        ), \
+             patch.object(QMessageBox, "warning") as mock_warn, \
+             patch("rekordbox_collection_manager.gui.main_window.DatabaseLoaderWorker") as mock_worker:
+            self.window._on_browse_db()
+
+        mock_warn.assert_called_once()
+        self.assertIn("master.db", mock_warn.call_args[0][2])
+        mock_worker.assert_not_called()
+        self.assertIs(self.window.engine, active_engine)
+        self.assertEqual(self.window.db_path, active_path)
+        self.assertIn("master.db", self.window.db_label.text())
+
+    def test_db_error_preserves_active_master_db_on_failed_switch(self):
+        active_engine = create_engine("sqlite:///:memory:")
+        active_path = "/path/to/rekordbox/master.db"
+        with patch.object(self.window.history_view, "set_data"), \
+             patch.object(self.window.tracks_view, "set_engine"), \
+             patch.object(self.window.playlists_view, "set_engine"), \
+             patch.object(self.window.tags_view, "set_engine"), \
+             patch.object(self.window.play_count_view, "set_engine"), \
+             patch.object(self.window.replace_file_view, "set_engine"), \
+             patch.object(self.window.analytics_view, "set_engine"), \
+             patch.object(self.window, "trigger_sync"):
+            self.window._on_db_loaded(
+                engine=active_engine,
+                path=active_path,
+                history_records=[],
+                total_tracks=5,
+            )
+
+        with patch.object(QMessageBox, "warning") as mock_warn:
+            self.window._on_db_error("Unsupported OneLibrary / exportLibrary.db schema")
+
+        mock_warn.assert_called_once()
+        self.assertIs(self.window.engine, active_engine)
+        self.assertEqual(self.window.db_path, active_path)
+        self.assertIn("master.db", self.window.db_label.text())
+        self.assertNotIn("DB Error", self.window.db_label.text())
+
+    def test_restore_dialog_rejects_export_library_folder(self):
+        import tempfile
+        from pathlib import Path
+        from PySide6.QtWidgets import QFileDialog
+        from rekordbox_collection_manager.gui.restore_dialog import RestoreDialog
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            export_dir = Path(tmp_dir) / "usb_backup"
+            export_dir.mkdir(parents=True)
+            (export_dir / "exportLibrary.db").write_text("USB_DB")
+
+            with patch("rekordbox_collection_manager.gui.restore_dialog.list_backups", return_value=[]), \
+                 patch("rekordbox_collection_manager.gui.restore_dialog.is_rekordbox_running", return_value=False):
+                dlg = RestoreDialog()
+                try:
+                    with patch.object(QFileDialog, "getExistingDirectory", return_value=str(export_dir)), \
+                         patch.object(QMessageBox, "warning") as mock_warn:
+                        dlg._on_browse_custom_backup()
+
+                    mock_warn.assert_called_once()
+                    self.assertEqual(mock_warn.call_args[0][1], "Unsupported Database")
+                    self.assertEqual(dlg.available_backups, [])
+                finally:
+                    dlg.close()
+
+    def test_startup_export_library_does_not_retain_db_path(self):
+        from rekordbox_collection_manager.gui.main_window import MainWindow
+
+        with patch.object(MainWindow, "_check_rekordbox_status"), \
+             patch.object(QMessageBox, "warning") as mock_warn:
+            win = MainWindow(initial_db_path="/Volumes/USB/PIONEER/rekordbox/exportLibrary.db")
+            try:
+                mock_warn.assert_called_once()
+                self.assertIsNone(win.db_path)
+                self.assertIsNone(win.engine)
+            finally:
+                win.safety_timer.stop()
+                win.close()
+
+    def test_apply_db_badge_escapes_html_special_chars(self):
+        self.window._apply_db_badge("/tmp/DJ <2026> & Sets/master.db")
+        label_html = self.window.db_label.text()
+        self.assertIn("DJ &lt;2026&gt; &amp; Sets/", label_html)
+        self.assertNotIn("<2026>", label_html)
 
     def test_database_pixmap_and_icon_generators(self):
         from rekordbox_collection_manager.gui.assets import get_database_icon, get_database_pixmap

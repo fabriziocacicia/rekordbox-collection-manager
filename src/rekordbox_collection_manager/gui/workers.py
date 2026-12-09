@@ -36,8 +36,6 @@ from rekordbox_collection_manager.rename_history import (
 )
 from rekordbox_collection_manager.utils import (
     build_exclude_streaming_clause,
-    detect_content_table,
-    detect_history_table,
     open_database,
     resolve_db_path,
 )
@@ -131,7 +129,7 @@ def wait_for_retired_workers(timeout_ms: int = 1000) -> None:
 class DatabaseLoaderWorker(QThread):
     """Worker to resolve, open, and load initial database records."""
 
-    success = Signal(object, str, list, int, str)  # engine, path, history_records, total_tracks, table_format
+    success = Signal(object, str, list, int)  # engine, path, history_records, total_tracks
     error = Signal(str)
 
     def __init__(self, db_path: Optional[str] = None, parent: Optional[Any] = None):
@@ -145,7 +143,7 @@ class DatabaseLoaderWorker(QThread):
             resolved_path = resolve_db_path(self.db_path, allow_prompt=False)
             if self.isInterruptionRequested():
                 return
-            engine, _ = open_database(resolved_path)
+            engine = open_database(resolved_path)
             if self.isInterruptionRequested():
                 return
 
@@ -169,8 +167,7 @@ class DatabaseLoaderWorker(QThread):
                 except Exception:
                     pass
 
-            # Detect tables and count total tracks on a single shared connection
-            history_table = "djmdHistory"
+            # Count total tracks in djmdContent on a single shared connection
             total_tracks = 0
             try:
                 with engine.connect() as conn:
@@ -180,34 +177,31 @@ class DatabaseLoaderWorker(QThread):
                             "SELECT name FROM sqlite_master WHERE type='table';"
                         ).fetchall()
                     }
-                    if "djmdHistory" in tables:
-                        history_table = "djmdHistory"
-                    elif "history" in tables:
-                        history_table = "history"
-
-                    content_table = (
-                        "djmdContent"
-                        if "djmdContent" in tables
-                        else ("content" if "content" in tables else "djmdContent")
-                    )
-                    cols = {
-                        r[1]
-                        for r in conn.exec_driver_sql(f"PRAGMA table_info({content_table});").fetchall()
-                    }
-                    del_filter = "WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)" if "rb_local_deleted" in cols else "WHERE 1=1"
-                    streaming_filter = build_exclude_streaming_clause(cols, table_alias=None)
-                    row = conn.execute(text(f"SELECT count(*) FROM {content_table} {del_filter} {streaming_filter};")).fetchone()
-                    total_tracks = int(row[0]) if row else 0
+                    if "djmdContent" in tables:
+                        cols = {
+                            r[1]
+                            for r in conn.exec_driver_sql("PRAGMA table_info(djmdContent);").fetchall()
+                        }
+                        del_filter = (
+                            "WHERE (rb_local_deleted = 0 OR rb_local_deleted IS NULL)"
+                            if "rb_local_deleted" in cols
+                            else "WHERE 1=1"
+                        )
+                        streaming_filter = build_exclude_streaming_clause(cols, table_alias=None)
+                        row = conn.execute(
+                            text(f"SELECT count(*) FROM djmdContent {del_filter} {streaming_filter};")
+                        ).fetchone()
+                        total_tracks = int(row[0]) if row else 0
             except Exception:
                 total_tracks = 0
 
             if self.isInterruptionRequested():
                 return
-            history_records = fetch_history_records(engine, history_table, include_deleted=True)
+            history_records = fetch_history_records(engine, include_deleted=True)
 
             if self.isInterruptionRequested():
                 return
-            self.success.emit(engine, resolved_path, history_records, total_tracks, history_table)
+            self.success.emit(engine, resolved_path, history_records, total_tracks)
         except Exception as e:
             if not self.isInterruptionRequested():
                 self.error.emit(str(e))

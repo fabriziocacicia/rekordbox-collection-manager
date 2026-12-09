@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import sys
 import tempfile
 import unicodedata
 import unittest
@@ -1073,6 +1074,15 @@ class TestReplaceFileGUI(unittest.TestCase):
         parser = build_parser()
         args = parser.parse_args(["--track-id", "123", "--new-file", "/path/to/file.aiff"])
         self.assertEqual(args.action, "trash")
+
+    def test_main_rejects_export_library_db(self):
+        from rekordbox_collection_manager.replace_file import main
+
+        with patch("rekordbox_collection_manager.replace_file.ensure_rekordbox_not_running"), \
+             patch.object(sys, "argv", ["replace-file", "--db-path", "/Volumes/USB/PIONEER/exportLibrary.db"]):
+            with self.assertRaises(SystemExit) as cm:
+                main()
+            self.assertEqual(cm.exception.code, 1)
 
 
 if __name__ == "__main__":

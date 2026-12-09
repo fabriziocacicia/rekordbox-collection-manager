@@ -1,7 +1,7 @@
 # Rekordbox Collection Manager - Agent Guidelines & Context
 
 ## Project Overview
-A native macOS desktop application (PySide6 / Qt6), background sync daemon (`launchd` / Cocoa `NSWorkspace`), offline-first iOS companion app (SwiftUI), and CLI suite for managing, inspecting, curating, and repairing Pioneer / AlphaTheta Rekordbox databases (`master.db` SQLCipher and `exportLibrary.db`) with Turso (`libSQL`) cloud synchronization.
+A native macOS desktop application (PySide6 / Qt6), background sync daemon (`launchd` / Cocoa `NSWorkspace`), offline-first iOS companion app (SwiftUI), and CLI suite for managing, inspecting, curating, and repairing Pioneer / AlphaTheta Rekordbox databases (`master.db` SQLCipher) with Turso (`libSQL`) cloud synchronization.
 
 ## Tech Stack
 - **Desktop / Core**: Python >= 3.11, `uv`, PySide6 (Qt6), `pyrekordbox` (SQLCipher/SQLite), `mutagen` (audio metadata), `libsql-client` (Turso HTTP pipeline), `pyobjc-framework-cocoa` (macOS workspace observer), `questionary` (CLI prompts).
@@ -40,13 +40,14 @@ A native macOS desktop application (PySide6 / Qt6), background sync daemon (`lau
 ## Critical Invariants & System Boundaries
 
 1. **Rekordbox Process Mutual Exclusion**:
-   - Never mutate local databases (`master.db`, `exportLibrary.db`) or run restore/sync while Pioneer Rekordbox is running.
+   - Never mutate local `master.db` databases or run restore/sync while Pioneer Rekordbox is running.
    - Always call `is_rekordbox_running()` / `ensure_rekordbox_not_running()`.
    - Never bypass the process check unless explicit `--force` or `force=True` is passed by user intent.
    - Ignore current PID and processes matching `rekordbox-collection` in process scans.
 
 2. **Database Engine & Connection Safety**:
    - Local DB connections must use `NullPool` with `timeout=30.0` (configured in `utils.py:open_database`).
+   - **Master-DB-Only Enforcement**: `open_database()`, `resolve_db_path()`, backup/restore (`backup_restore.py`, `RestoreDialog`), and GUI file pickers (`MainWindow`, `HistoryImportDialog`) explicitly reject `exportLibrary.db` (OneLibrary / USB export) files by filename and schema (`UnsupportedDatabaseError`).
    - Turso cloud sync: local SQLite connections must be closed prior to executing HTTP `/v2/pipeline` batch requests (100–300 statements). Remote `changelog_events` updates occur only after releasing local SQLite write locks.
    - Always resolve signed/unsigned 32-bit `MyTag` and smart playlist IDs using `utils.py:resolve_tag_matching_ids`.
 

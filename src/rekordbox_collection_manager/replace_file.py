@@ -1940,9 +1940,13 @@ def main() -> None:
 
     ensure_rekordbox_not_running(force=args.force)
 
-    db_path = resolve_db_path(args)
-    print(f"Opening Rekordbox database: {db_path}")
-    engine, _ = open_database(db_path)
+    try:
+        db_path = resolve_db_path(args)
+        print(f"Opening Rekordbox database: {db_path}")
+        engine = open_database(db_path)
+    except Exception as e:
+        print(f"❌ Error opening database: {e}")
+        sys.exit(1)
 
     if args.track_id and args.new_file:
         res = replace_track_audio_file(

@@ -1,5 +1,6 @@
 """Main Application Window for Rekordbox Collection Manager."""
 
+import html
 import logging
 import os
 import shutil
@@ -70,6 +71,7 @@ from rekordbox_collection_manager.turso_sync import (
 )
 from rekordbox_collection_manager.utils import (
     get_default_master_db_path,
+    is_export_library_path,
     is_rekordbox_running,
     open_in_folder,
     reveal_in_file_manager,
@@ -137,9 +139,8 @@ class MainWindow(QMainWindow):
         if not app_icon.isNull():
             self.setWindowIcon(app_icon)
 
-        self.db_path: Optional[str] = initial_db_path
+        self.db_path: Optional[str] = None
         self.engine: Optional[Engine] = None
-        self.table_format: str = "djmdHistory"
         self.history_records: List[Dict[str, Any]] = []
         self.total_tracks: int = 0
         self.is_sidebar_collapsed: bool = False
@@ -211,7 +212,7 @@ class MainWindow(QMainWindow):
         self._check_rekordbox_status()
 
         # Load database
-        self.load_database(self.db_path)
+        self.load_database(initial_db_path)
 
     def _init_ui(self) -> None:
         central_widget = QWidget(self)
@@ -702,8 +703,67 @@ class MainWindow(QMainWindow):
         self.safety_chip.style().unpolish(self.safety_chip)
         self.safety_chip.style().polish(self.safety_chip)
 
+    def _apply_db_badge(self, path: str) -> None:
+        """Update header DB badge, tooltips, and window title for an active master.db path."""
+        db_filename = os.path.basename(path)
+        parent_dir = os.path.basename(os.path.dirname(path))
+        safe_filename = html.escape(db_filename)
+        safe_parent = html.escape(parent_dir)
+        if safe_parent:
+            display_html = (
+                f'<span style="color: {COLOR_TEXT_MUTED}; font-size: 10px; font-weight: 700; letter-spacing: 0.5px;">DB</span>&nbsp;&nbsp;'
+                f'<span style="color: {COLOR_TEXT_SECONDARY}; font-size: 11px;">{safe_parent}/</span>'
+                f'<span style="color: {COLOR_TEXT_PRIMARY}; font-weight: 600; font-size: 11px;">{safe_filename}</span>'
+            )
+        else:
+            display_html = (
+                f'<span style="color: {COLOR_TEXT_MUTED}; font-size: 10px; font-weight: 700; letter-spacing: 0.5px;">DB</span>&nbsp;&nbsp;'
+                f'<span style="color: {COLOR_TEXT_PRIMARY}; font-weight: 600; font-size: 11px;">{safe_filename}</span>'
+            )
+
+        self.db_icon_label.setPixmap(get_database_pixmap(COLOR_BLUE, size=14))
+        self.db_label.setText(display_html)
+        tip_text = f"Active Database:\n{path}"
+        self.db_badge.setToolTip(tip_text)
+        self.db_label.setToolTip(tip_text)
+
+        self.setWindowTitle(f"Rekordbox Collection Manager — {db_filename}")
+        if sys.platform == "darwin":
+            try:
+                self.setWindowFilePath(path)
+            except Exception:
+                pass
+
     def load_database(self, db_path: Optional[str] = None) -> None:
         """Start background loader worker to open database."""
+        if db_path and is_export_library_path(db_path):
+            msg = (
+                f"Cannot open '{os.path.basename(db_path)}':\n\n"
+                "USB export (exportLibrary.db / OneLibrary) databases are not supported. "
+                "Please select your primary Rekordbox desktop master.db database."
+            )
+            if self.engine is not None and self.db_path:
+                self.status_bar.showMessage(
+                    f"⚠️ Blocked unsupported {os.path.basename(db_path)}; kept {os.path.basename(self.db_path)}.",
+                    5000,
+                )
+                QMessageBox.warning(
+                    self,
+                    "Unsupported Database",
+                    f"{msg}\n\nYour currently loaded master.db remains active.",
+                )
+            else:
+                self.setWindowTitle("Rekordbox Collection Manager")
+                self.status_bar.showMessage(f"❌ Unsupported database: {os.path.basename(db_path)}")
+                self.db_icon_label.setPixmap(get_database_pixmap(COLOR_RED, size=14))
+                self.db_label.setText(
+                    f'<span style="color: {COLOR_RED}; font-size: 11px; font-weight: 500;">DB Error</span>'
+                )
+                self.db_badge.setToolTip(f"Unsupported Database:\n{msg}")
+                self.db_label.setToolTip(f"Unsupported Database:\n{msg}")
+                QMessageBox.warning(self, "Unsupported Database", msg)
+            return
+
         self.status_bar.showMessage("Opening Rekordbox database...")
         self.db_icon_label.setPixmap(get_database_pixmap(COLOR_AMBER, size=14))
         self.db_label.setText(
@@ -732,42 +792,18 @@ class MainWindow(QMainWindow):
         path: str,
         history_records: List[Dict[str, Any]],
         total_tracks: int,
-        table_format: str,
     ) -> None:
+        if self.engine is not None and self.engine is not engine:
+            try:
+                self.engine.dispose()
+            except Exception:
+                pass
         self.engine = engine
         self.db_path = path
         self.history_records = history_records
         self.total_tracks = total_tracks
-        self.table_format = table_format
 
-        # Shorten path for display in header badge
-        db_filename = os.path.basename(path)
-        parent_dir = os.path.basename(os.path.dirname(path))
-        if parent_dir:
-            display_html = (
-                f'<span style="color: {COLOR_TEXT_MUTED}; font-size: 10px; font-weight: 700; letter-spacing: 0.5px;">DB</span>&nbsp;&nbsp;'
-                f'<span style="color: {COLOR_TEXT_SECONDARY}; font-size: 11px;">{parent_dir}/</span>'
-                f'<span style="color: {COLOR_TEXT_PRIMARY}; font-weight: 600; font-size: 11px;">{db_filename}</span>'
-            )
-        else:
-            display_html = (
-                f'<span style="color: {COLOR_TEXT_MUTED}; font-size: 10px; font-weight: 700; letter-spacing: 0.5px;">DB</span>&nbsp;&nbsp;'
-                f'<span style="color: {COLOR_TEXT_PRIMARY}; font-weight: 600; font-size: 11px;">{db_filename}</span>'
-            )
-
-        self.db_icon_label.setPixmap(get_database_pixmap(COLOR_BLUE, size=14))
-        self.db_label.setText(display_html)
-        tip_text = f"Active Database:\n{path}"
-        self.db_badge.setToolTip(tip_text)
-        self.db_label.setToolTip(tip_text)
-
-        # Update window title with active database
-        self.setWindowTitle(f"Rekordbox Collection Manager — {db_filename}")
-        if sys.platform == "darwin":
-            try:
-                self.setWindowFilePath(path)
-            except Exception:
-                pass
+        self._apply_db_badge(path)
 
         # Populate only the currently visible view immediately; defer hidden tabs until first visit
         self._dirty_views.clear()
@@ -780,7 +816,7 @@ class MainWindow(QMainWindow):
 
         self.info_view.set_info({
             "Database File": path,
-            "History Table Type": table_format,
+            "Database Format": "Rekordbox master.db",
             "History Sessions Loaded": f"{active_hist}{del_hist_str}",
             "Total Collection Tracks": total_tracks,
             "Database File Size": f"{os.path.getsize(path) / (1024 * 1024):.2f} MB" if os.path.exists(path) else "N/A",
@@ -799,6 +835,20 @@ class MainWindow(QMainWindow):
             self.trigger_sync(background=True, create_backup=True)
 
     def _on_db_error(self, err_msg: str) -> None:
+        if self.engine is not None and self.db_path:
+            self._apply_db_badge(self.db_path)
+            self.status_bar.showMessage(
+                f"⚠️ Database switch failed; kept {os.path.basename(self.db_path)}.",
+                5000,
+            )
+            QMessageBox.warning(
+                self,
+                "Database Connection Error",
+                f"Could not open selected database:\n\n{err_msg}\n\n"
+                "Your currently loaded master.db remains active.",
+            )
+            return
+
         self.setWindowTitle("Rekordbox Collection Manager")
         self.status_bar.showMessage(f"❌ Database load error: {err_msg}")
         self.db_icon_label.setPixmap(get_database_pixmap(COLOR_RED, size=14))
@@ -819,9 +869,9 @@ class MainWindow(QMainWindow):
         """Prompt user to choose a database file."""
         file_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Open Rekordbox Database",
+            "Open Rekordbox master.db",
             os.path.expanduser("~"),
-            "Rekordbox Database (*.db *.edb);;All Files (*)",
+            "Rekordbox Database (*.db);;All Files (*)",
         )
         if file_path:
             self.load_database(file_path)

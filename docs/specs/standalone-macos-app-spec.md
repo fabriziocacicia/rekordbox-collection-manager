@@ -126,7 +126,7 @@ To keep the bundle size compact (under ~120MB) and prevent unused dynamic librar
 * **When** `Rekordbox Collection Manager.app` is executed
 * **Then** the native PySide6 dark GUI window renders within 3 seconds
 * **And** navigating between Tabs (Tracks, Playlists, Tags, History, Analytics) operates without missing module crashes
-* **And** connecting to a Rekordbox `master.db` or `exportLibrary.db` executes successfully.
+* **And** connecting to a Rekordbox `master.db` executes successfully (while `exportLibrary.db` / OneLibrary databases are explicitly rejected with a clear warning).
 
 ### Scenario 3: Bundle Integrity & Security
 * **Given** the output bundle `dist/Rekordbox Collection Manager.app`

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **db**: Remove `exportLibrary.db` (OneLibrary / USB export) support across core modules, CLI tools, backup/restore, and desktop GUI, enforcing `master.db`-only operation with explicit filename and schema rejection guardrails (#36)
+
 ## [0.24.3] - 2026-12-08
 
 ### Fixed

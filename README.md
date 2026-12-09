@@ -1,12 +1,12 @@
 # Rekordbox Collection Manager
 
-A high-performance macOS desktop application, event-driven background sync daemon, native iOS companion app, and collection of standalone utilities for managing, inspecting, and fixing Pioneer / AlphaTheta Rekordbox databases (`master.db` and DeviceSQL `exportLibrary.db`).
+A high-performance macOS desktop application, event-driven background sync daemon, native iOS companion app, and collection of standalone utilities for managing, inspecting, and fixing Pioneer / AlphaTheta Rekordbox databases (`master.db`).
 
 ---
 
 ## System Overview
 
-Rekordbox Collection Manager bridges local Pioneer/AlphaTheta SQLite/SQLCipher databases (`master.db` and `exportLibrary.db`) on macOS with an offline-first SwiftUI iOS companion app via an event-sourced Turso (`libSQL`) cloud pipeline, alongside PySide6 desktop tooling, collection analytics, lossless audio replacement, backup/restore automation, and release scripts.
+Rekordbox Collection Manager bridges local Pioneer/AlphaTheta SQLite/SQLCipher databases (`master.db`) on macOS with an offline-first SwiftUI iOS companion app via an event-sourced Turso (`libSQL`) cloud pipeline, alongside PySide6 desktop tooling, collection analytics, lossless audio replacement, backup/restore automation, and release scripts.
 
 ```mermaid
 flowchart TD
@@ -55,7 +55,7 @@ flowchart TD
 - **Release Versioning & Changelog Synchronization**: Desktop SemVer (`pyproject.toml` and `uv.lock`) and `CHANGELOG.md` are updated atomically by `[scripts/desktop_version.py:update_pyproject]`, `[scripts/desktop_version.py:update_uv_lock]`, and `[scripts/changelog.py:rotate_changelog]`; read by `[src/rekordbox_collection_manager/__init__.py:_get_version]` and `[scripts/build_app.sh:APP_VERSION]`; iOS `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in `project.pbxproj` are updated atomically by `[scripts/ios_version.py:update_pbxproj]`. Releases adhere strictly to [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/).
 
 ## Global Side Effects
-- **Rekordbox Local Databases**: Reads and mutates SQLCipher/SQLite `master.db` (`~/Library/Pioneer/rekordbox/`) and DeviceSQL `exportLibrary.db` across `djmdContent`, `djmdPlaylist`, `djmdSongPlaylist`, `djmdMyTag`, `djmdSongMyTag`, `djmdHistory`, `djmdSongHistory`, `djmdCue`, `djmdArtist`/`djmdAlbum`/`djmdGenre`/`djmdLabel`, `agentRegistry`, and legacy `content`/`history`/`songHistory` tables (`[src/rekordbox_collection_manager/utils.py:open_database]`).
+- **Rekordbox Local Databases**: Reads and mutates SQLCipher/SQLite `master.db` (`~/Library/Pioneer/rekordbox/`) across `djmdContent`, `djmdPlaylist`, `djmdSongPlaylist`, `djmdMyTag`, `djmdSongMyTag`, `djmdHistory`, `djmdSongHistory`, `djmdCue`, `djmdArtist`/`djmdAlbum`/`djmdGenre`/`djmdLabel`, and `agentRegistry` (`[src/rekordbox_collection_manager/utils.py:open_database]`). Enforces `master.db`-only operation and explicitly rejects `exportLibrary.db` / OneLibrary databases (`UnsupportedDatabaseError`).
 - **Turso Cloud Database (`libSQL`)**: Executes HTTPS `POST` requests against `{url}/v2/pipeline` from macOS (`[src/rekordbox_collection_manager/turso_sync.py:TursoHttpClient]`, managing 7 tables and 9 indexes) and iOS (`[ios/RekordboxCompanion/RekordboxCompanion/Services/TursoSyncService.swift:TursoSyncService.executePipeline(requests:)]`), reading credentials from `.env`/environment on macOS and `[ios/RekordboxCompanion/RekordboxCompanion/Config/TursoConfig.swift:TursoConfig]`/`UserDefaults.standard` on iOS.
 - **iOS Local Persistence**: Creates and mutates SQLite `rekordbox_companion.db` across 9 tables and 3 indexes in `.documentDirectory` (`[ios/RekordboxCompanion/RekordboxCompanion/Services/LocalDatabase.swift:openDatabase()]`) alongside `UserDefaults.standard` keys `"turso_database_url"` and `"turso_auth_token"`.
 - **macOS Filesystem, Backups, Artwork & OS Integrations**: Creates/restores backup trees under `~/Music/rekordbox/Backups/`, removes stale `-wal`/`-shm` files on restore, moves/renames/Finder-trashes audio files (`osascript`), writes `PIONEER/Artwork` JPEGs and `~/.cache/rekordbox-collection-manager/artwork_cache`, persists `~/.config/rekordbox-collection-manager/sync_state.json`, writes `.m3u8`/XML exports, manages the `launchd` service (`~/Library/LaunchAgents/...` via `launchctl`), compiles/signs `dist/Rekordbox Collection Manager.app`, and mutates `pyproject.toml`/`uv.lock`/`project.pbxproj` plus git commits/tags when release scripts are run with `--commit`/`--tag`.
@@ -172,8 +172,8 @@ uv run rekordbox-manager
 # or
 uv run rekordbox-gui
 
-# Launch with custom database (e.g. USB exportLibrary.db)
-uv run rekordbox-manager -d /Volumes/USB/PIONEER/exportLibrary.db
+# Launch with custom master.db path
+uv run rekordbox-manager -d /path/to/backup/master.db
 ```
 
 ### Desktop App Versioning & SemVer CLI
@@ -411,7 +411,7 @@ uv run replace-file --track-id 12345 --new-file "/path/to/track.aiff"
 
 ## 5. Rename History (`rename-history`)
 
-Interactively rename and reorder recorded DJ history playlists/sessions in your Rekordbox collection or USB export database.
+Interactively rename and reorder recorded DJ history playlists/sessions in your Rekordbox collection (`master.db`).
 
 ### Features
 - **Chronological Tree Ordering**: Automatically realigns Rekordbox `djmdHistory.Seq` so months are strictly chronological (January to December, month 1 to 12) instead of alphabetical, and history sessions are sorted chronologically from day 01 (top) to day 31 (bottom).
@@ -426,15 +426,15 @@ uv run rename-history
 # Realign/sort all months and history sessions without interactive prompt:
 uv run rename-history --sort
 
-# Custom database path:
-uv run rename-history /Volumes/USB/PIONEER/exportLibrary.db
+# Custom master.db path:
+uv run rename-history /path/to/backup/master.db
 ```
 
 ---
 
 ## 6. Edit Play Count (`edit-play-count`)
 
-Interactively increment (+1) or decrement (-1) the play count of songs in your Rekordbox collection (`master.db`) or USB export database (`exportLibrary.db`).
+Interactively increment (+1) or decrement (-1) the play count of songs in your Rekordbox collection (`master.db`).
 
 ### Features
 - **Interactive track search**: Type track title keywords to filter matches.
@@ -456,8 +456,8 @@ uv run edit-play-count "Titanium" --inc
 # Automatically decrement (-1) on selection:
 uv run edit-play-count "Titanium" --dec
 
-# With custom database path:
-uv run edit-play-count -d /Volumes/USB/PIONEER/exportLibrary.db
+# With custom master.db path:
+uv run edit-play-count -d /path/to/backup/master.db
 ```
 
 ---

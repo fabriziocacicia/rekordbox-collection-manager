@@ -25,6 +25,7 @@ from rekordbox_collection_manager.utils import (
     get_rekordbox_timestamp,
     is_rekordbox_running,
     open_database,
+    validate_master_db_path,
 )
 
 logger = logging.getLogger(__name__)
@@ -302,6 +303,8 @@ def reconcile_unbound_playlist(
     resolved_path = None
     if engine is None:
         resolved_path = db_path or get_default_master_db_path()
+        if resolved_path:
+            validate_master_db_path(resolved_path)
         if not resolved_path or not os.path.exists(resolved_path):
             raise FileNotFoundError(f"Rekordbox master.db not found at: {resolved_path}")
         if create_backup:
@@ -309,12 +312,14 @@ def reconcile_unbound_playlist(
                 create_database_backup(resolved_path, force=True)
             except Exception as e:
                 logger.warning("Safety backup warning (proceeding): %s", e)
-        engine, _ = open_database(resolved_path)
-    elif create_backup and db_path and os.path.exists(db_path):
-        try:
-            create_database_backup(db_path, force=True)
-        except Exception as e:
-            logger.warning("Safety backup warning (proceeding): %s", e)
+        engine = open_database(resolved_path)
+    elif db_path:
+        validate_master_db_path(db_path)
+        if create_backup and os.path.exists(db_path):
+            try:
+                create_database_backup(db_path, force=True)
+            except Exception as e:
+                logger.warning("Safety backup warning (proceeding): %s", e)
 
     now_utc = get_rekordbox_timestamp()
 
@@ -522,10 +527,12 @@ def sync_unbound_cli() -> None:
     try:
         if args.dry_run:
             db_path = args.db or get_default_master_db_path()
+            if db_path:
+                validate_master_db_path(db_path)
             if not db_path or not os.path.exists(db_path):
                 print(f"Error: master.db not found at {db_path}", file=sys.stderr)
                 sys.exit(1)
-            engine, _ = open_database(db_path)
+            engine = open_database(db_path)
             with engine.connect() as conn:
                 existing = conn.execute(
                     text("SELECT ID FROM djmdPlaylist WHERE Name = :name AND ParentID = 'root' LIMIT 1;"),

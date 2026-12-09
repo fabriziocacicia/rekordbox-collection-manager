@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from rekordbox_collection_manager.backup_restore import (
     get_default_backup_dir,
     list_backups,
+    resolve_backup_folder,
 )
 from rekordbox_collection_manager.gui.assets import get_refresh_icon
 from rekordbox_collection_manager.gui.workers import RestoreWorker
@@ -50,7 +51,7 @@ from rekordbox_collection_manager.gui.theme import (
     COLOR_TEXT_SECONDARY,
     FONT_FAMILY,
 )
-from rekordbox_collection_manager.utils import is_rekordbox_running
+from rekordbox_collection_manager.utils import UnsupportedDatabaseError, is_rekordbox_running
 
 logger = logging.getLogger(__name__)
 
@@ -333,24 +334,22 @@ class RestoreDialog(QDialog):
             return
 
         p = Path(dir_path)
-        # Check if master.db is inside
-        db_path = None
-        b_type = "Custom Folder"
-        if (p / "Pioneer_Library" / "master.db").is_file():
-            db_path = p / "Pioneer_Library" / "master.db"
-            b_type = "Full Library"
-        elif (p / "master.db").is_file():
-            db_path = p / "master.db"
-            b_type = "DB Snapshot"
-        elif (p / "exportLibrary.db").is_file():
-            db_path = p / "exportLibrary.db"
-            b_type = "USB Export DB"
-
-        if not db_path:
+        try:
+            _, db_path, b_type = resolve_backup_folder(p)
+        except UnsupportedDatabaseError:
+            QMessageBox.warning(
+                self,
+                "Unsupported Database",
+                "The selected folder contains a USB export (exportLibrary.db / OneLibrary) database, "
+                "which is not supported.\n\n"
+                f"Please select a backup folder containing Rekordbox desktop master.db:\n{dir_path}",
+            )
+            return
+        except ValueError:
             QMessageBox.warning(
                 self,
                 "Invalid Backup Folder",
-                f"The selected folder does not contain a valid Rekordbox database (master.db or exportLibrary.db):\n{dir_path}",
+                f"The selected folder does not contain a valid Rekordbox master.db database:\n{dir_path}",
             )
             return
 

@@ -196,13 +196,13 @@ class TestHistoryDeleteRestore(unittest.TestCase):
         soft_delete_history_session(engine, "sess_1")
 
         # Default (include_deleted=False)
-        active_records = fetch_history_records(engine, "djmdHistory", include_deleted=False)
+        active_records = fetch_history_records(engine, include_deleted=False)
         self.assertEqual(len(active_records), 1)
         self.assertEqual(active_records[0]["id"], "sess_2")
         self.assertFalse(active_records[0]["is_deleted"])
 
         # With include_deleted=True
-        all_records = fetch_history_records(engine, "djmdHistory", include_deleted=True)
+        all_records = fetch_history_records(engine, include_deleted=True)
         self.assertEqual(len(all_records), 2)
         rec_ids = {r["id"]: r["is_deleted"] for r in all_records}
         self.assertTrue(rec_ids["sess_1"])
@@ -361,43 +361,6 @@ class TestHistoryDeleteRestore(unittest.TestCase):
             # 1 - 2 -> clamped to 0
             self.assertEqual(c1_plays, 0)
 
-    def test_usb_export_delete_and_restore_play_counts(self):
-        engine = create_engine("sqlite:///:memory:")
-        with engine.begin() as conn:
-            conn.exec_driver_sql("""
-                CREATE TABLE history (
-                    history_id VARCHAR(255) PRIMARY KEY,
-                    name VARCHAR(255),
-                    rb_local_deleted TINYINT(1) DEFAULT 0
-                );
-            """)
-            conn.exec_driver_sql("""
-                CREATE TABLE songHistory (
-                    id VARCHAR(255) PRIMARY KEY,
-                    history_id VARCHAR(255),
-                    content_id VARCHAR(255),
-                    rb_local_deleted TINYINT(1) DEFAULT 0
-                );
-            """)
-            conn.exec_driver_sql("""
-                CREATE TABLE content (
-                    ID VARCHAR(255) PRIMARY KEY,
-                    Title VARCHAR(255),
-                    DJPlayCount INTEGER DEFAULT 4
-                );
-            """)
-            conn.exec_driver_sql("INSERT INTO content (ID, Title, DJPlayCount) VALUES ('u1', 'USB Track 1', 4);")
-            conn.exec_driver_sql("INSERT INTO history (history_id, name, rb_local_deleted) VALUES ('h1', 'USB History', 0);")
-            conn.exec_driver_sql("INSERT INTO songHistory (id, history_id, content_id, rb_local_deleted) VALUES ('sh1', 'h1', 'u1', 0);")
-
-        soft_delete_history_session(engine, "h1")
-        with engine.connect() as conn:
-            self.assertEqual(conn.exec_driver_sql("SELECT DJPlayCount FROM content WHERE ID = 'u1';").scalar(), 3)
-
-        restore_history_session(engine, "h1")
-        with engine.connect() as conn:
-            self.assertEqual(conn.exec_driver_sql("SELECT DJPlayCount FROM content WHERE ID = 'u1';").scalar(), 4)
-
 
 class TestHistoryViewDeletedUI(unittest.TestCase):
     @classmethod
@@ -434,7 +397,7 @@ class TestHistoryViewDeletedUI(unittest.TestCase):
             """)
 
         from rekordbox_collection_manager.gui.history_view import HistoryView
-        self.records = fetch_history_records(self.engine, "djmdHistory", include_deleted=True)
+        self.records = fetch_history_records(self.engine, include_deleted=True)
         self.view = HistoryView()
         self.view.set_data(self.engine, self.records)
 

@@ -180,7 +180,6 @@ def test_main_window_sync_triggers(tmp_path):
                 path=str(fake_db),
                 history_records=[],
                 total_tracks=10,
-                table_format="djmdSongHistory",
             )
             assert window._initial_sync_done is True
             mock_trigger.assert_called_once_with(background=True, create_backup=True)
@@ -626,4 +625,19 @@ def test_export_excludes_cue_analysis_playlist():
 
     # Verify that Real Playlist WAS exported
     assert any("pl_real" in stmt or (params and "pl_real" in params) for stmt, params in executed_statements)
+
+
+def test_run_sync_cycle_rejects_export_library_fail_fast():
+    from rekordbox_collection_manager.turso_sync import run_sync_cycle
+
+    with patch("rekordbox_collection_manager.turso_sync.is_turso_configured", return_value=True), \
+         patch("rekordbox_collection_manager.turso_sync.is_rekordbox_running", return_value=False), \
+         patch("rekordbox_collection_manager.turso_sync.create_turso_client") as mock_client, \
+         patch("rekordbox_collection_manager.turso_sync.create_database_backup") as mock_backup:
+        res = run_sync_cycle(db_path="/Volumes/USB/PIONEER/exportLibrary.db")
+
+    assert res.success is False
+    assert "master.db" in res.message
+    mock_client.assert_not_called()
+    mock_backup.assert_not_called()
 

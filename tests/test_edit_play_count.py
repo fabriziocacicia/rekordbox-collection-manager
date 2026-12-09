@@ -8,7 +8,6 @@ from sqlalchemy import create_engine
 
 from rekordbox_collection_manager.edit_play_count import (
     batch_update_track_play_counts,
-    detect_content_table,
     fetch_distinct_file_types,
     fetch_distinct_keys,
     format_location_display,
@@ -98,14 +97,6 @@ class TestEditPlayCount(unittest.TestCase):
 
         args_dec_short = parse_args(["--dec"])
         self.assertTrue(args_dec_short.decrement)
-
-    def test_detect_content_table(self):
-        self.assertEqual(detect_content_table(self.engine), "djmdContent")
-
-        generic_engine = create_engine("sqlite:///:memory:")
-        with generic_engine.begin() as conn:
-            conn.exec_driver_sql("CREATE TABLE content (ID VARCHAR(255), Title VARCHAR(255), DJPlayCount INTEGER);")
-        self.assertEqual(detect_content_table(generic_engine), "content")
 
     def test_search_tracks(self):
         # Search for 'Titanium'
@@ -787,6 +778,12 @@ class TestEditPlayCount(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 main(["--force"])
             mock_check.assert_called_once_with(force=True)
+
+    def test_main_rejects_export_library_db(self):
+        with patch("rekordbox_collection_manager.edit_play_count.ensure_rekordbox_not_running"):
+            with self.assertRaises(SystemExit) as cm:
+                main(["-d", "/Volumes/USB/PIONEER/rekordbox/exportLibrary.db"])
+            self.assertEqual(cm.exception.code, 1)
 
 
 if __name__ == "__main__":

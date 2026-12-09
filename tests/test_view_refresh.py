@@ -93,7 +93,7 @@ class TestViewRefresh(unittest.TestCase):
             win.analytics_view.set_engine = MagicMock()
             win.stores_view.set_engine = MagicMock()
 
-            win._on_db_loaded(self.engine, "fake.db", [], 10, "djmdHistory")
+            win._on_db_loaded(self.engine, "fake.db", [], 10)
 
             # Only active tab (0: Tracks) is initialized at load time
             win.tracks_view.set_engine.assert_called_once_with(self.engine, total_tracks=10, db_path="fake.db")
