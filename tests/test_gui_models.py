@@ -1716,6 +1716,174 @@ class TestMainWindowDbBadge(unittest.TestCase):
         icon = get_database_icon("#00a2ff")
         self.assertFalse(icon.isNull())
 
+    def test_browse_db_aborts_when_unsaved_changes_cancelled(self):
+        from PySide6.QtWidgets import QFileDialog
+
+        curr_widget = self.window.stacked_widget.currentWidget()
+        with patch.object(QFileDialog, "getOpenFileName", return_value=("/path/to/other/master.db", "")), \
+             patch.object(curr_widget, "confirm_unsaved_changes", return_value=False) as mock_confirm, \
+             patch.object(self.window, "load_database") as mock_load:
+            self.window._on_browse_db()
+
+        mock_confirm.assert_called_once()
+        mock_load.assert_not_called()
+
+    def test_browse_db_proceeds_when_unsaved_changes_confirmed(self):
+        from PySide6.QtWidgets import QFileDialog
+
+        curr_widget = self.window.stacked_widget.currentWidget()
+        with patch.object(QFileDialog, "getOpenFileName", return_value=("/path/to/other/master.db", "")), \
+             patch.object(curr_widget, "confirm_unsaved_changes", return_value=True) as mock_confirm, \
+             patch.object(self.window, "load_database") as mock_load:
+            self.window._on_browse_db()
+
+        mock_confirm.assert_called_once()
+        mock_load.assert_called_once_with("/path/to/other/master.db")
+
+    def test_browse_db_cancel_file_dialog_does_not_prompt_unsaved_changes(self):
+        from PySide6.QtWidgets import QFileDialog
+
+        curr_widget = self.window.stacked_widget.currentWidget()
+        with patch.object(QFileDialog, "getOpenFileName", return_value=("", "")), \
+             patch.object(curr_widget, "confirm_unsaved_changes") as mock_confirm, \
+             patch.object(self.window, "load_database") as mock_load:
+            self.window._on_browse_db()
+
+        mock_confirm.assert_not_called()
+        mock_load.assert_not_called()
+
+    def test_browse_db_export_library_does_not_prompt_unsaved_changes(self):
+        from PySide6.QtWidgets import QFileDialog
+
+        active_engine = create_engine("sqlite:///:memory:")
+        active_path = "/path/to/rekordbox/master.db"
+        with patch.object(self.window.history_view, "set_data"), \
+             patch.object(self.window.tracks_view, "set_engine"), \
+             patch.object(self.window.playlists_view, "set_engine"), \
+             patch.object(self.window.tags_view, "set_engine"), \
+             patch.object(self.window.play_count_view, "set_engine"), \
+             patch.object(self.window.replace_file_view, "set_engine"), \
+             patch.object(self.window.analytics_view, "set_engine"), \
+             patch.object(self.window.stores_view, "set_engine"), \
+             patch.object(self.window, "trigger_sync"):
+            self.window._on_db_loaded(
+                engine=active_engine,
+                path=active_path,
+                history_records=[],
+                total_tracks=12,
+            )
+
+        curr_widget = self.window.stacked_widget.currentWidget()
+        with patch.object(
+            QFileDialog,
+            "getOpenFileName",
+            return_value=("/Volumes/USB/PIONEER/rekordbox/exportLibrary.db", ""),
+        ), \
+             patch.object(curr_widget, "confirm_unsaved_changes") as mock_confirm, \
+             patch.object(QMessageBox, "warning") as mock_warn, \
+             patch("rekordbox_collection_manager.gui.main_window.DatabaseLoaderWorker") as mock_worker:
+            self.window._on_browse_db()
+
+        mock_confirm.assert_not_called()
+        mock_warn.assert_called_once()
+        mock_worker.assert_not_called()
+        self.assertEqual(self.window.db_path, active_path)
+
+    def test_restore_completed_reloads_restored_path_when_db_path_none(self):
+        self.window.db_path = None
+        restored = "/Users/dj/Library/Pioneer/rekordbox/master.db"
+        with patch.object(self.window, "load_database") as mock_load, \
+             patch.object(self.window, "trigger_sync") as mock_sync:
+            self.window._on_restore_completed(restored)
+
+        mock_load.assert_called_once_with(restored)
+        mock_sync.assert_not_called()
+
+    def test_restore_completed_reloads_restored_path_when_different_from_current_db_path(self):
+        self.window.db_path = "/tmp/other/master.db"
+        restored = "/Users/dj/Library/Pioneer/rekordbox/master.db"
+        with patch.object(self.window, "load_database") as mock_load, \
+             patch.object(self.window, "trigger_sync") as mock_sync:
+            self.window._on_restore_completed(restored)
+
+        mock_load.assert_called_once_with(restored)
+        mock_sync.assert_not_called()
+
+    def test_restore_completed_falls_back_to_current_db_path_when_empty(self):
+        current = "/Users/dj/Library/Pioneer/rekordbox/master.db"
+        self.window.db_path = current
+        with patch.object(self.window, "load_database") as mock_load, \
+             patch.object(self.window, "trigger_sync") as mock_sync:
+            self.window._on_restore_completed("")
+
+        mock_load.assert_called_once_with(current)
+        mock_sync.assert_not_called()
+
+    def test_restore_completed_triggers_sync_after_restored_db_loaded(self):
+        self.window._initial_sync_done = True
+        self.window.db_path = "/tmp/other/master.db"
+        restored = "/Users/dj/Library/Pioneer/rekordbox/master.db"
+
+        with patch.object(self.window, "load_database"), \
+             patch.object(self.window, "trigger_sync") as mock_sync:
+            self.window._on_restore_completed(restored)
+            mock_sync.assert_not_called()
+
+            with patch.object(self.window.history_view, "set_data"), \
+                 patch.object(self.window.tracks_view, "set_engine"), \
+                 patch.object(self.window.playlists_view, "set_engine"), \
+                 patch.object(self.window.tags_view, "set_engine"), \
+                 patch.object(self.window.play_count_view, "set_engine"), \
+                 patch.object(self.window.replace_file_view, "set_engine"), \
+                 patch.object(self.window.analytics_view, "set_engine"), \
+                 patch.object(self.window.stores_view, "set_engine"):
+                self.window._on_db_loaded(
+                    engine=create_engine("sqlite:///:memory:"),
+                    path=restored,
+                    history_records=[],
+                    total_tracks=10,
+                )
+                self.assertEqual(self.window.db_path, restored)
+                mock_sync.assert_called_once_with(background=True, create_backup=False)
+
+                mock_sync.reset_mock()
+                self.window._on_db_loaded(
+                    engine=create_engine("sqlite:///:memory:"),
+                    path=restored,
+                    history_records=[],
+                    total_tracks=10,
+                )
+                mock_sync.assert_not_called()
+
+    def test_restore_completed_clears_pending_sync_on_db_error(self):
+        self.window._initial_sync_done = True
+        restored = "/Users/dj/Library/Pioneer/rekordbox/master.db"
+
+        with patch.object(self.window, "load_database"), \
+             patch.object(self.window, "trigger_sync") as mock_sync, \
+             patch.object(QMessageBox, "critical"):
+            self.window._on_restore_completed(restored)
+            mock_sync.assert_not_called()
+
+            self.window._on_db_error("Corrupt database")
+            mock_sync.reset_mock()
+
+            with patch.object(self.window.history_view, "set_data"), \
+                 patch.object(self.window.tracks_view, "set_engine"), \
+                 patch.object(self.window.playlists_view, "set_engine"), \
+                 patch.object(self.window.tags_view, "set_engine"), \
+                 patch.object(self.window.play_count_view, "set_engine"), \
+                 patch.object(self.window.replace_file_view, "set_engine"), \
+                 patch.object(self.window.analytics_view, "set_engine"), \
+                 patch.object(self.window.stores_view, "set_engine"):
+                self.window._on_db_loaded(
+                    engine=create_engine("sqlite:///:memory:"),
+                    path=restored,
+                    history_records=[],
+                    total_tracks=10,
+                )
+            mock_sync.assert_not_called()
+
 
 class TestTracksTableWidget(unittest.TestCase):
     """Unit tests for the shared customizable TracksTableWidget."""

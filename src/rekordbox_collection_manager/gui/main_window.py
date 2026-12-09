@@ -151,6 +151,7 @@ class MainWindow(QMainWindow):
         self._sync_pending: bool = False
         self._initial_sync_done: bool = False
         self._skip_next_reconcile: bool = False
+        self._post_restore_sync_pending: bool = False
         self._dirty_views: Set[int] = set()
         self._uninitialized_views: Set[int] = set()
 
@@ -737,6 +738,7 @@ class MainWindow(QMainWindow):
     def load_database(self, db_path: Optional[str] = None) -> None:
         """Start background loader worker to open database."""
         if db_path and is_export_library_path(db_path):
+            self._post_restore_sync_pending = False
             msg = (
                 f"Cannot open '{os.path.basename(db_path)}':\n\n"
                 "USB export (exportLibrary.db / OneLibrary) databases are not supported. "
@@ -828,13 +830,19 @@ class MainWindow(QMainWindow):
             5000,
         )
 
-        # Trigger cloud sync on opening our custom manager (DB loader already reconciled unbound playlist)
-        if not self._initial_sync_done:
+        # Trigger cloud sync after restore or initial load (DB loader already reconciled unbound playlist)
+        if self._post_restore_sync_pending:
+            self._post_restore_sync_pending = False
+            self._initial_sync_done = True
+            self._skip_next_reconcile = True
+            self.trigger_sync(background=True, create_backup=False)
+        elif not self._initial_sync_done:
             self._initial_sync_done = True
             self._skip_next_reconcile = True
             self.trigger_sync(background=True, create_backup=True)
 
     def _on_db_error(self, err_msg: str) -> None:
+        self._post_restore_sync_pending = False
         if self.engine is not None and self.db_path:
             self._apply_db_badge(self.db_path)
             self.status_bar.showMessage(
@@ -873,8 +881,14 @@ class MainWindow(QMainWindow):
             os.path.expanduser("~"),
             "Rekordbox Database (*.db);;All Files (*)",
         )
-        if file_path:
-            self.load_database(file_path)
+        if not file_path:
+            return
+        if not is_export_library_path(file_path):
+            curr_widget = self.stacked_widget.currentWidget()
+            if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
+                if not curr_widget.confirm_unsaved_changes():
+                    return
+        self.load_database(file_path)
 
     def _setup_menu_bar(self) -> None:
         """Set up native application menu bar (Database & View menus)."""
@@ -977,8 +991,8 @@ class MainWindow(QMainWindow):
     def _on_restore_completed(self, restored_path: str) -> None:
         """Handle completion of restore operation and reload database."""
         self.status_bar.showMessage("✅ Collection restored. Reloading database...", 6000)
-        self.load_database(self.db_path)
-        self.trigger_sync(background=True, create_backup=False)
+        self._post_restore_sync_pending = True
+        self.load_database(restored_path or self.db_path)
 
     def _on_reveal_db_in_finder(self) -> None:
         """Reveal active database file in system file manager (Finder / Explorer)."""
