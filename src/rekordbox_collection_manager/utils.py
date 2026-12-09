@@ -10,6 +10,7 @@ import argparse
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Uni
 
 import questionary
 from pyrekordbox.utils import get_rekordbox_pid
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 logger = logging.getLogger(__name__)
@@ -162,6 +164,53 @@ def resolve_tag_matching_ids(raw_tag_id: Any) -> List[str]:
 
 
 _resolve_tag_matching_ids = resolve_tag_matching_ids
+
+REKORDBOX_INT32_ID_MIN = 100_000_000
+REKORDBOX_INT32_ID_MAX = 2_147_483_647
+REKORDBOX_UINT32_ID_MAX = 4_294_967_295
+_SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def is_valid_rekordbox_numeric_id(value: Any) -> bool:
+    """Return True if value represents a positive Rekordbox 32-bit unsigned integer ID."""
+    if isinstance(value, bool) or value is None:
+        return False
+    if isinstance(value, int):
+        return 1 <= value <= REKORDBOX_UINT32_ID_MAX
+    if isinstance(value, str):
+        s = value.strip()
+        if not s or not s.isascii() or not s.isdigit() or s[0] == "0":
+            return False
+        return 1 <= int(s) <= REKORDBOX_UINT32_ID_MAX
+    return False
+
+
+def generate_rekordbox_int32_id(
+    conn: Any,
+    table: str,
+    id_col: str = "ID",
+    *,
+    max_attempts: int = 10_000,
+) -> str:
+    """Generate a unique positive 32-bit signed-range numeric string ID for a Rekordbox entity table."""
+    if not _SQL_IDENTIFIER_RE.match(table):
+        raise ValueError(f"Invalid SQL table identifier: {table!r}")
+    if not _SQL_IDENTIFIER_RE.match(id_col):
+        raise ValueError(f"Invalid SQL column identifier: {id_col!r}")
+    if max_attempts < 1:
+        raise ValueError(f"max_attempts must be >= 1, got {max_attempts}")
+
+    span = REKORDBOX_INT32_ID_MAX - REKORDBOX_INT32_ID_MIN + 1
+    query = text(f"SELECT 1 FROM {table} WHERE {id_col} = :cid LIMIT 1;")
+
+    for _ in range(max_attempts):
+        candidate_id = str(REKORDBOX_INT32_ID_MIN + secrets.randbelow(span))
+        if conn.execute(query, {"cid": candidate_id}).fetchone() is None:
+            return candidate_id
+
+    raise RuntimeError(
+        f"Could not generate unique 32-bit numeric ID for {table}.{id_col} after {max_attempts} attempts."
+    )
 
 
 def get_default_master_db_path() -> Optional[str]:

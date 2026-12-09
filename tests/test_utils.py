@@ -953,6 +953,108 @@ class TestUtils(unittest.TestCase):
         self.assertIn("lower(Name) NOT IN ('cue analysis playlist')", clause_none)
         self.assertIn("CAST(ID AS TEXT) NOT IN ('200000')", clause_none)
 
+    # --- Rekordbox 32-bit Numeric ID Helpers ---
+
+    def test_is_valid_rekordbox_numeric_id(self):
+        from rekordbox_collection_manager.utils import is_valid_rekordbox_numeric_id
+
+        valid_values = [
+            "1",
+            "2026",
+            "202612",
+            "100000000",
+            "2147483647",
+            "3781003514",
+            "4294967295",
+            12345,
+            4294967295,
+        ]
+        for val in valid_values:
+            with self.subTest(valid=val):
+                self.assertTrue(is_valid_rekordbox_numeric_id(val))
+
+        invalid_values = [
+            None,
+            "",
+            "   ",
+            "0",
+            "-1",
+            "-12345",
+            "0123",
+            "4294967296",
+            0,
+            -5,
+            4294967296,
+            True,
+            False,
+            "12.34",
+            "0e5b7510-0788-462c-a3bf-4a61552f4d34",
+            "sess_test_101",
+            "²³",
+        ]
+        for val in invalid_values:
+            with self.subTest(invalid=val):
+                self.assertFalse(is_valid_rekordbox_numeric_id(val))
+
+    def test_generate_rekordbox_int32_id_range_and_uniqueness(self):
+        from sqlalchemy import text
+        from rekordbox_collection_manager.utils import (
+            REKORDBOX_INT32_ID_MAX,
+            REKORDBOX_INT32_ID_MIN,
+            generate_rekordbox_int32_id,
+            is_valid_rekordbox_numeric_id,
+        )
+
+        engine = create_engine("sqlite:///:memory:")
+        generated = []
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE djmdPlaylist (ID VARCHAR(255) PRIMARY KEY);")
+            for _ in range(20):
+                new_id = generate_rekordbox_int32_id(conn, "djmdPlaylist")
+                self.assertIsInstance(new_id, str)
+                self.assertTrue(is_valid_rekordbox_numeric_id(new_id))
+                self.assertGreaterEqual(int(new_id), REKORDBOX_INT32_ID_MIN)
+                self.assertLessEqual(int(new_id), REKORDBOX_INT32_ID_MAX)
+                conn.execute(text("INSERT INTO djmdPlaylist (ID) VALUES (:id);"), {"id": new_id})
+                generated.append(new_id)
+
+        self.assertEqual(len(set(generated)), 20)
+
+    def test_generate_rekordbox_int32_id_avoids_collision(self):
+        from rekordbox_collection_manager.utils import generate_rekordbox_int32_id
+
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE djmdPlaylist (ID VARCHAR(255) PRIMARY KEY);")
+            conn.exec_driver_sql("INSERT INTO djmdPlaylist (ID) VALUES ('100000000');")
+            with patch("rekordbox_collection_manager.utils.secrets.randbelow", side_effect=[0, 42]):
+                new_id = generate_rekordbox_int32_id(conn, "djmdPlaylist")
+            self.assertEqual(new_id, "100000042")
+
+    def test_generate_rekordbox_int32_id_exhaustion_raises(self):
+        from rekordbox_collection_manager.utils import generate_rekordbox_int32_id
+
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE djmdPlaylist (ID VARCHAR(255) PRIMARY KEY);")
+            conn.exec_driver_sql("INSERT INTO djmdPlaylist (ID) VALUES ('100000000');")
+            with patch("rekordbox_collection_manager.utils.secrets.randbelow", return_value=0):
+                with self.assertRaises(RuntimeError):
+                    generate_rekordbox_int32_id(conn, "djmdPlaylist", max_attempts=5)
+
+    def test_generate_rekordbox_int32_id_rejects_invalid_identifiers(self):
+        from rekordbox_collection_manager.utils import generate_rekordbox_int32_id
+
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE djmdPlaylist (ID VARCHAR(255) PRIMARY KEY);")
+            for bad_table in ("djmdPlaylist; DROP TABLE djmdContent", "", "123bad"):
+                with self.subTest(bad_table=bad_table):
+                    with self.assertRaises(ValueError):
+                        generate_rekordbox_int32_id(conn, bad_table)
+            with self.assertRaises(ValueError):
+                generate_rekordbox_int32_id(conn, "djmdPlaylist", id_col="ID; --")
+
 
 if __name__ == "__main__":
     unittest.main()
