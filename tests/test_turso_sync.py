@@ -393,6 +393,7 @@ def test_apply_changelog_create_history_session(tmp_path):
                 HistoryID VARCHAR(255),
                 ContentID VARCHAR(255),
                 TrackNo INTEGER,
+                UUID VARCHAR(255),
                 rb_data_status INTEGER DEFAULT 0,
                 rb_local_deleted TINYINT(1) DEFAULT 0,
                 created_at DATETIME,
@@ -447,20 +448,41 @@ def test_apply_changelog_create_history_session(tmp_path):
         assert month_row[1] == "2026"
         assert month_row[2] == 1
 
-        # Check session created
-        sess_row = conn.execute(text("SELECT ID, Name, ParentID, Attribute FROM djmdHistory WHERE ID = 'sess_test_101';")).fetchone()
+        import uuid as uuid_mod
+        from rekordbox_collection_manager.utils import (
+            REKORDBOX_INT32_ID_MAX,
+            REKORDBOX_INT32_ID_MIN,
+            is_valid_rekordbox_numeric_id,
+        )
+
+        # Check session created with positive 32-bit numeric ID and UUIDv4
+        sess_row = conn.execute(
+            text("SELECT ID, Name, ParentID, Attribute, UUID, rb_data_status FROM djmdHistory WHERE Attribute = 0;")
+        ).fetchone()
         assert sess_row is not None
+        sess_id = str(sess_row[0])
+        assert is_valid_rekordbox_numeric_id(sess_id)
+        assert REKORDBOX_INT32_ID_MIN <= int(sess_id) <= REKORDBOX_INT32_ID_MAX
         assert sess_row[1] == "HISTORY 2026-10-02 @ Fabric w Alex"
         assert sess_row[2] == "202610"
         assert sess_row[3] == 0
+        assert uuid_mod.UUID(str(sess_row[4])).version == 4
+        assert sess_row[5] == 0
 
-        # Check tracks inserted in djmdSongHistory
-        songs = conn.execute(text("SELECT HistoryID, ContentID, TrackNo FROM djmdSongHistory WHERE HistoryID = 'sess_test_101' ORDER BY TrackNo ASC;")).fetchall()
+        # Check tracks inserted in djmdSongHistory with UUIDv4 in ID and UUID
+        songs = conn.execute(
+            text("SELECT ID, HistoryID, ContentID, TrackNo, UUID, rb_data_status FROM djmdSongHistory WHERE HistoryID = :hid ORDER BY TrackNo ASC;"),
+            {"hid": sess_id},
+        ).fetchall()
         assert len(songs) == 2
-        assert songs[0][1] == "c1"
-        assert songs[0][2] == 1
-        assert songs[1][1] == "c2"
-        assert songs[1][2] == 2
+        for song in songs:
+            assert uuid_mod.UUID(str(song[0])).version == 4
+            assert uuid_mod.UUID(str(song[4])).version == 4
+            assert song[5] == 0
+        assert songs[0][2] == "c1"
+        assert songs[0][3] == 1
+        assert songs[1][2] == "c2"
+        assert songs[1][3] == 2
 
         # Check play counts incremented
         c1_count = conn.execute(text("SELECT DJPlayCount FROM djmdContent WHERE ID = 'c1';")).scalar()
@@ -640,4 +662,301 @@ def test_run_sync_cycle_rejects_export_library_fail_fast():
     assert "master.db" in res.message
     mock_client.assert_not_called()
     mock_backup.assert_not_called()
+
+
+def test_apply_changelog_create_playlist_enforces_int32_id_uuid_and_root_parent(tmp_path):
+    import json
+    import uuid as uuid_mod
+    from rekordbox_collection_manager.turso_sync import apply_changelog_events
+    from rekordbox_collection_manager.utils import (
+        REKORDBOX_INT32_ID_MAX,
+        REKORDBOX_INT32_ID_MIN,
+        is_valid_rekordbox_numeric_id,
+    )
+
+    db_file = tmp_path / "test_create_playlist.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                Name VARCHAR(255),
+                ParentID VARCHAR(255),
+                Seq INTEGER,
+                Attribute INTEGER,
+                UUID VARCHAR(255),
+                rb_data_status INTEGER DEFAULT 0,
+                rb_local_data_status INTEGER DEFAULT 0,
+                rb_local_deleted INTEGER DEFAULT 0,
+                rb_local_synced INTEGER DEFAULT 0,
+                created_at DATETIME,
+                updated_at DATETIME
+            );
+        """))
+        # Seed a uint32_max row to ensure MAX(CAST(ID AS INTEGER)) + 1 cannot overflow
+        conn.execute(text("""
+            INSERT INTO djmdPlaylist (ID, Name, ParentID, Seq, Attribute, rb_local_deleted)
+            VALUES ('4294967295', 'Existing Max', 'root', 1, 0, 0);
+        """))
+
+    rows = [
+        ("evt_pl1", "CREATE_PLAYLIST", json.dumps({"name": "Root None"}), "2026-10-02T10:00:00Z"),
+        ("evt_pl2", "CREATE_PLAYLIST", json.dumps({"name": "Root Empty", "parent_id": ""}), "2026-10-02T10:01:00Z"),
+        ("evt_pl3", "CREATE_PLAYLIST", json.dumps({"name": "Nested", "parent_id": "12345"}), "2026-10-02T10:02:00Z"),
+    ]
+    mock_client = MagicMock()
+    mock_client.execute.return_value = TursoQueryResult(
+        cols=["id", "action", "payload", "created_at"],
+        rows=rows,
+    )
+
+    processed = apply_changelog_events(engine, mock_client)
+    assert processed == 3
+
+    with engine.connect() as conn:
+        created = conn.execute(
+            text("SELECT ID, Name, ParentID, UUID, rb_data_status FROM djmdPlaylist WHERE ID != '4294967295' ORDER BY Name;")
+        ).fetchall()
+        assert len(created) == 3
+        by_name = {r[1]: r for r in created}
+
+        for name, expected_parent in [("Root None", "root"), ("Root Empty", "root"), ("Nested", "12345")]:
+            pl_id, _, parent_id, uuid_val, data_status = by_name[name]
+            assert is_valid_rekordbox_numeric_id(pl_id)
+            assert REKORDBOX_INT32_ID_MIN <= int(pl_id) <= REKORDBOX_INT32_ID_MAX
+            assert parent_id == expected_parent
+            assert uuid_mod.UUID(str(uuid_val)).version == 4
+            assert data_status == 0
+
+
+def test_apply_changelog_add_to_playlist_and_set_track_tags_enforce_junction_uuids(tmp_path):
+    import json
+    import uuid as uuid_mod
+    from rekordbox_collection_manager.turso_sync import apply_changelog_events
+
+    db_file = tmp_path / "test_junction_uuids.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdSongPlaylist (
+                ID VARCHAR(255) PRIMARY KEY,
+                PlaylistID VARCHAR(255),
+                ContentID VARCHAR(255),
+                TrackNo INTEGER,
+                UUID VARCHAR(255),
+                rb_data_status INTEGER DEFAULT 0,
+                rb_local_data_status INTEGER DEFAULT 0,
+                rb_local_deleted INTEGER DEFAULT 0,
+                rb_local_synced INTEGER DEFAULT 0,
+                created_at DATETIME,
+                updated_at DATETIME
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdSongMyTag (
+                ID VARCHAR(255) PRIMARY KEY,
+                ContentID VARCHAR(255),
+                MyTagID VARCHAR(255),
+                UUID VARCHAR(255),
+                rb_data_status INTEGER DEFAULT 0,
+                rb_local_data_status INTEGER DEFAULT 0,
+                rb_local_deleted INTEGER DEFAULT 0,
+                rb_local_synced INTEGER DEFAULT 0,
+                created_at DATETIME,
+                updated_at DATETIME
+            );
+        """))
+
+    rows = [
+        ("evt_sp", "ADD_TO_PLAYLIST", json.dumps({"playlist_id": "1001", "track_id": "2001"}), "2026-10-02T10:00:00Z"),
+        ("evt_st", "SET_TRACK_TAGS", json.dumps({"track_id": "2001", "tag_ids": ["3001", "3002"]}), "2026-10-02T10:01:00Z"),
+    ]
+    mock_client = MagicMock()
+    mock_client.execute.return_value = TursoQueryResult(
+        cols=["id", "action", "payload", "created_at"],
+        rows=rows,
+    )
+
+    processed = apply_changelog_events(engine, mock_client)
+    assert processed == 2
+
+    with engine.connect() as conn:
+        sp_rows = conn.execute(text("SELECT ID, UUID, rb_data_status FROM djmdSongPlaylist;")).fetchall()
+        assert len(sp_rows) == 1
+        assert uuid_mod.UUID(str(sp_rows[0][0])).version == 4
+        assert uuid_mod.UUID(str(sp_rows[0][1])).version == 4
+        assert sp_rows[0][2] == 0
+
+        smt_rows = conn.execute(text("SELECT ID, UUID, rb_data_status FROM djmdSongMyTag;")).fetchall()
+        assert len(smt_rows) == 2
+        for row in smt_rows:
+            assert uuid_mod.UUID(str(row[0])).version == 4
+            assert uuid_mod.UUID(str(row[1])).version == 4
+            assert row[2] == 0
+
+
+def test_apply_changelog_create_history_session_ios_uuid_and_replay_idempotency(tmp_path):
+    import json
+    import uuid as uuid_mod
+    from rekordbox_collection_manager.turso_sync import apply_changelog_events
+    from rekordbox_collection_manager.utils import (
+        REKORDBOX_INT32_ID_MAX,
+        REKORDBOX_INT32_ID_MIN,
+        is_valid_rekordbox_numeric_id,
+    )
+
+    db_file = tmp_path / "test_history_ios_uuid.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdHistory (
+                ID VARCHAR(255) PRIMARY KEY,
+                Seq INTEGER,
+                Name VARCHAR(255),
+                Attribute INTEGER,
+                ParentID VARCHAR(255),
+                DateCreated VARCHAR(255),
+                UUID VARCHAR(255),
+                rb_data_status INTEGER DEFAULT 0,
+                rb_local_data_status INTEGER DEFAULT 0,
+                rb_local_deleted TINYINT(1) DEFAULT 0,
+                rb_local_synced TINYINT(1) DEFAULT 0,
+                created_at DATETIME,
+                updated_at DATETIME
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdSongHistory (
+                ID VARCHAR(255) PRIMARY KEY,
+                HistoryID VARCHAR(255),
+                ContentID VARCHAR(255),
+                TrackNo INTEGER,
+                UUID VARCHAR(255),
+                rb_data_status INTEGER DEFAULT 0,
+                rb_local_data_status INTEGER DEFAULT 0,
+                rb_local_deleted TINYINT(1) DEFAULT 0,
+                rb_local_synced TINYINT(1) DEFAULT 0,
+                created_at DATETIME,
+                updated_at DATETIME
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdContent (
+                ID VARCHAR(255) PRIMARY KEY,
+                Title VARCHAR(255),
+                DJPlayCount INTEGER DEFAULT 0,
+                updated_at DATETIME,
+                rb_local_deleted TINYINT(1) DEFAULT 0
+            );
+        """))
+        conn.execute(text("INSERT INTO djmdContent (ID, Title, DJPlayCount) VALUES ('c1', 'Track 1', 3);"))
+
+    ios_uuid_upper = "550E8400-E29B-41D4-A716-446655440000"
+    payload = {
+        "session_id": ios_uuid_upper,
+        "session_name": "HISTORY 2026-10-02 @ Club",
+        "date_created": "2026-10-02 23:00:00",
+        "increment_play_counts": True,
+        "tracks": [{"track_id": "c1", "track_no": 1, "played_at": "2026-10-02 23:05:00"}],
+    }
+    rows = [
+        ("evt_1", "CREATE_HISTORY_SESSION", json.dumps(payload), "2026-10-02T23:30:00Z"),
+        ("evt_2", "CREATE_HISTORY_SESSION", json.dumps(payload), "2026-10-02T23:31:00Z"),
+    ]
+    mock_client = MagicMock()
+    mock_client.execute.return_value = TursoQueryResult(
+        cols=["id", "action", "payload", "created_at"],
+        rows=rows,
+    )
+
+    processed = apply_changelog_events(engine, mock_client)
+    assert processed == 2
+
+    with engine.connect() as conn:
+        sessions = conn.execute(
+            text("SELECT ID, UUID, rb_data_status FROM djmdHistory WHERE Attribute = 0;")
+        ).fetchall()
+        assert len(sessions) == 1
+        sess_id, sess_uuid, sess_status = sessions[0]
+        assert is_valid_rekordbox_numeric_id(sess_id)
+        assert REKORDBOX_INT32_ID_MIN <= int(sess_id) <= REKORDBOX_INT32_ID_MAX
+        assert sess_id != ios_uuid_upper
+        assert sess_uuid == ios_uuid_upper.lower()
+        assert sess_status == 0
+
+        sh_rows = conn.execute(
+            text("SELECT ID, HistoryID, UUID, rb_data_status FROM djmdSongHistory;")
+        ).fetchall()
+        assert len(sh_rows) == 1
+        assert uuid_mod.UUID(str(sh_rows[0][0])).version == 4
+        assert sh_rows[0][1] == sess_id
+        assert uuid_mod.UUID(str(sh_rows[0][2])).version == 4
+        assert sh_rows[0][3] == 0
+
+        play_count = conn.execute(text("SELECT DJPlayCount FROM djmdContent WHERE ID = 'c1';")).scalar()
+        assert play_count == 4
+
+
+def test_apply_changelog_create_history_session_preserves_valid_numeric_session_id(tmp_path):
+    import json
+    import uuid as uuid_mod
+    from rekordbox_collection_manager.turso_sync import apply_changelog_events
+
+    db_file = tmp_path / "test_history_numeric.db"
+    engine = create_engine(f"sqlite:///{db_file}")
+
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE djmdHistory (
+                ID VARCHAR(255) PRIMARY KEY,
+                Seq INTEGER,
+                Name VARCHAR(255),
+                Attribute INTEGER,
+                ParentID VARCHAR(255),
+                DateCreated VARCHAR(255),
+                UUID VARCHAR(255),
+                rb_data_status INTEGER DEFAULT 0,
+                rb_local_data_status INTEGER DEFAULT 0,
+                rb_local_deleted TINYINT(1) DEFAULT 0,
+                rb_local_synced TINYINT(1) DEFAULT 0,
+                created_at DATETIME,
+                updated_at DATETIME
+            );
+        """))
+        conn.execute(text("""
+            CREATE TABLE djmdSongHistory (
+                ID VARCHAR(255) PRIMARY KEY,
+                HistoryID VARCHAR(255),
+                ContentID VARCHAR(255),
+                TrackNo INTEGER,
+                UUID VARCHAR(255)
+            );
+        """))
+
+    payload = {
+        "session_id": "1234567890",
+        "session_name": "HISTORY 2026-10-03",
+        "date_created": "2026-10-03 22:00:00",
+        "increment_play_counts": False,
+        "tracks": [],
+    }
+    mock_client = MagicMock()
+    mock_client.execute.return_value = TursoQueryResult(
+        cols=["id", "action", "payload", "created_at"],
+        rows=[("evt_num", "CREATE_HISTORY_SESSION", json.dumps(payload), "2026-10-03T22:05:00Z")],
+    )
+
+    processed = apply_changelog_events(engine, mock_client)
+    assert processed == 1
+
+    with engine.connect() as conn:
+        row = conn.execute(
+            text("SELECT ID, UUID FROM djmdHistory WHERE Attribute = 0;")
+        ).fetchone()
+        assert row is not None
+        assert row[0] == "1234567890"
+        assert uuid_mod.UUID(str(row[1])).version == 4
 
