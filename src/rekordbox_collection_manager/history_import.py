@@ -34,7 +34,9 @@ from rekordbox_collection_manager.rename_history import (
 )
 from rekordbox_collection_manager.utils import (
     extract_year_month_from_name_or_date,
+    generate_rekordbox_int32_id,
     get_rekordbox_timestamp,
+    is_valid_rekordbox_numeric_id,
     open_database,
 )
 
@@ -792,14 +794,20 @@ def execute_history_merge_plan(
                 stats["sessions_restored"] += 1
 
             elif action == "create_new" or not target_hid:
-                # Create brand new session row
-                new_hid = cur_hid or ext_hid
-                # If ID exists, generate a new one
-                exists = conn.exec_driver_sql(
-                    "SELECT 1 FROM djmdHistory WHERE ID = :id", {"id": new_hid}
-                ).fetchone()
-                if exists:
-                    new_hid = str(uuid.uuid4())
+                # Create brand new session row with a valid 32-bit numeric ID
+                candidate_hid = cur_hid or ext_hid
+                if is_valid_rekordbox_numeric_id(candidate_hid):
+                    candidate_hid = str(candidate_hid).strip()
+                    exists = conn.exec_driver_sql(
+                        "SELECT 1 FROM djmdHistory WHERE ID = :id", {"id": candidate_hid}
+                    ).fetchone()
+                    new_hid = (
+                        generate_rekordbox_int32_id(conn, "djmdHistory")
+                        if exists
+                        else candidate_hid
+                    )
+                else:
+                    new_hid = generate_rekordbox_int32_id(conn, "djmdHistory")
 
                 sess_data = {
                     "ID": new_hid,
@@ -843,14 +851,20 @@ def execute_history_merge_plan(
                     ).mappings().fetchone()
 
                     if ext_content:
-                        # Copy content row into current DB
-                        new_cid = t.content_id
-                        cid_exists = conn.exec_driver_sql(
-                            "SELECT 1 FROM djmdContent WHERE ID = :cid",
-                            {"cid": new_cid},
-                        ).fetchone()
-                        if cid_exists:
-                            new_cid = str(uuid.uuid4())
+                        # Copy content row into current DB with a valid 32-bit numeric ID
+                        if is_valid_rekordbox_numeric_id(t.content_id):
+                            candidate_cid = str(t.content_id).strip()
+                            cid_exists = conn.exec_driver_sql(
+                                "SELECT 1 FROM djmdContent WHERE ID = :cid",
+                                {"cid": candidate_cid},
+                            ).fetchone()
+                            new_cid = (
+                                generate_rekordbox_int32_id(conn, "djmdContent")
+                                if cid_exists
+                                else candidate_cid
+                            )
+                        else:
+                            new_cid = generate_rekordbox_int32_id(conn, "djmdContent")
 
                         content_dict = dict(ext_content)
                         content_dict["ID"] = new_cid
