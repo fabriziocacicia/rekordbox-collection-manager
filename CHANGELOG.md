@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **sync**: Prune stale remote `playlists` and `playlist_tracks` (including orphaned rows) during Turso cloud export when playlists are deleted or replaced locally, with parameterized chunked deletes and safety guards against empty snapshots, missing tables, and cancelled exports (#40)
 - **db**: Audit and enforce Rekordbox 32-bit numeric `ID` and UUIDv4 `UUID` invariants across all database writers — add shared `generate_rekordbox_int32_id` / `is_valid_rekordbox_numeric_id` helpers in `utils.py`, fix `turso_sync` (`CREATE_PLAYLIST`, `ADD_TO_PLAYLIST`, `SET_TRACK_TAGS`, `CREATE_HISTORY_SESSION`), `history_import`, and `analytics` purge playlist inserts, and consolidate `playlists`, `tags`, `unbound_playlist`, and `replace_file` onto the shared generator (#39)
 
 ## [0.24.3] - 2026-12-08
