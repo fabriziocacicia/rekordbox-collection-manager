@@ -1407,7 +1407,7 @@ wheels = [
 
 [[package]]
 name = "rekordbox-collection-manager"
-version = "0.24.3"
+version = "0.24.4"
 source = { editable = "." }
 dependencies = [
     { name = "libsql-client" },

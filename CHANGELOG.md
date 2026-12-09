@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.4] - 2026-12-09
+
 ### Changed
 
 - **db**: Remove `exportLibrary.db` (OneLibrary / USB export) support across core modules, CLI tools, backup/restore, and desktop GUI, enforcing `master.db`-only operation with explicit filename and schema rejection guardrails (#36)
@@ -439,7 +441,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remove header sidebar toggle button and update info text font stack
 - Remove auto-extract dates feature and update tests
 
-[Unreleased]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.3...HEAD
+[Unreleased]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.4...HEAD
+[0.24.4]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.3...v0.24.4
 [0.24.3]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.2...v0.24.3
 [0.24.2]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.1...v0.24.2
 [0.24.1]: https://github.com/fabriziocacicia/rekordbox-collection-manager/compare/v0.24.0...v0.24.1
