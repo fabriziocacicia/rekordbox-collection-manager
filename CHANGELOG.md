@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **gui**: Prompt `confirm_unsaved_changes()` on the active view before reloading the database (`Cmd+R` / `_on_reload_db()`) or opening `RestoreDialog` (`_on_open_restore_dialog()`), extracting a shared `_confirm_active_view_unsaved_changes()` helper in `MainWindow` (#54)
 - **ios**: Prune deleted `playlists`, `tags`, and `tracks` from the local SQLite cache during Turso collection pulls using atomic transactions with `ROLLBACK` on error and empty/malformed snapshot guards, preserving optimistic `mobile_*` playlists while `CREATE_PLAYLIST` events remain `PENDING` and reconciling event statuses before pulling (#49)
 
 ## [0.24.4] - 2026-12-09
