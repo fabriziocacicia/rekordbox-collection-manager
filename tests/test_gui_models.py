@@ -2011,6 +2011,86 @@ class TestMainWindowDbBadge(unittest.TestCase):
             self.assertEqual(self.window.db_path, restored)
             mock_sync.assert_called_once_with(background=True, create_backup=False)
 
+    def _find_menu_action(self, text_substring: str):
+        for menu_action in self.window.menuBar().actions():
+            menu = menu_action.menu()
+            if menu is None:
+                continue
+            for action in menu.actions():
+                if text_substring in action.text():
+                    return action
+        self.fail(f"Menu action containing {text_substring!r} not found")
+
+    def test_reload_db_aborts_when_unsaved_changes_cancelled(self):
+        self.window.db_path = "/path/to/rekordbox/master.db"
+        curr_widget = self.window.stacked_widget.currentWidget()
+        with patch.object(curr_widget, "confirm_unsaved_changes", return_value=False) as mock_confirm, \
+             patch.object(self.window, "load_database") as mock_load:
+            self._find_menu_action("Reload Database").trigger()
+
+        mock_confirm.assert_called_once()
+        mock_load.assert_not_called()
+
+    def test_reload_db_proceeds_when_unsaved_changes_confirmed(self):
+        self.window.db_path = "/path/to/rekordbox/master.db"
+        curr_widget = self.window.stacked_widget.currentWidget()
+        with patch.object(curr_widget, "confirm_unsaved_changes", return_value=True) as mock_confirm, \
+             patch.object(self.window, "load_database") as mock_load:
+            self._find_menu_action("Reload Database").trigger()
+
+        mock_confirm.assert_called_once()
+        mock_load.assert_called_once_with("/path/to/rekordbox/master.db")
+
+    def test_reload_db_proceeds_on_view_without_confirm_unsaved_changes(self):
+        self.window.stacked_widget.setCurrentIndex(8)
+        curr_widget = self.window.stacked_widget.currentWidget()
+        self.assertFalse(hasattr(curr_widget, "confirm_unsaved_changes"))
+        self.window.db_path = "/path/to/rekordbox/master.db"
+
+        with patch.object(self.window, "load_database") as mock_load:
+            self._find_menu_action("Reload Database").trigger()
+
+        mock_load.assert_called_once_with("/path/to/rekordbox/master.db")
+
+    def test_open_restore_dialog_aborts_when_unsaved_changes_cancelled(self):
+        self.window.db_path = "/path/to/rekordbox/master.db"
+        curr_widget = self.window.stacked_widget.currentWidget()
+        with patch.object(curr_widget, "confirm_unsaved_changes", return_value=False) as mock_confirm, \
+             patch("rekordbox_collection_manager.gui.main_window.RestoreDialog") as mock_restore_dlg:
+            self._find_menu_action("Restore from Backup").trigger()
+
+        mock_confirm.assert_called_once()
+        mock_restore_dlg.assert_not_called()
+
+    def test_open_restore_dialog_proceeds_when_unsaved_changes_confirmed(self):
+        self.window.db_path = "/path/to/rekordbox/master.db"
+        curr_widget = self.window.stacked_widget.currentWidget()
+        with patch.object(curr_widget, "confirm_unsaved_changes", return_value=True) as mock_confirm, \
+             patch("rekordbox_collection_manager.gui.main_window.RestoreDialog") as mock_restore_dlg:
+            self._find_menu_action("Restore from Backup").trigger()
+
+        mock_confirm.assert_called_once()
+        mock_restore_dlg.assert_called_once_with(
+            parent=self.window,
+            current_db_path="/path/to/rekordbox/master.db",
+        )
+        mock_restore_dlg.return_value.exec.assert_called_once()
+
+    def test_open_restore_dialog_proceeds_on_view_without_confirm_unsaved_changes(self):
+        self.window.stacked_widget.setCurrentIndex(8)
+        curr_widget = self.window.stacked_widget.currentWidget()
+        self.assertFalse(hasattr(curr_widget, "confirm_unsaved_changes"))
+        self.window.db_path = "/path/to/rekordbox/master.db"
+
+        with patch("rekordbox_collection_manager.gui.main_window.RestoreDialog") as mock_restore_dlg:
+            self._find_menu_action("Restore from Backup").trigger()
+
+        mock_restore_dlg.assert_called_once_with(
+            parent=self.window,
+            current_db_path="/path/to/rekordbox/master.db",
+        )
+        mock_restore_dlg.return_value.exec.assert_called_once()
+
 
 class TestTracksTableWidget(unittest.TestCase):
     """Unit tests for the shared customizable TracksTableWidget."""
