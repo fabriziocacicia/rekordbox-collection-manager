@@ -481,15 +481,20 @@ class MainWindow(QMainWindow):
             self.stores_view.set_engine(self.engine, db_path=self.db_path)
         return True
 
+    def _confirm_active_view_unsaved_changes(self) -> bool:
+        """Prompt the active view to confirm unsaved changes before discarding or leaving it."""
+        curr_widget = self.stacked_widget.currentWidget()
+        if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
+            return bool(curr_widget.confirm_unsaved_changes())
+        return True
+
     def _on_nav_clicked(self, page_id: int) -> None:
         curr = self.stacked_widget.currentIndex()
         if page_id != curr:
-            curr_widget = self.stacked_widget.currentWidget()
-            if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
-                if not curr_widget.confirm_unsaved_changes():
-                    if 0 <= curr < len(self.nav_buttons):
-                        self.nav_buttons[curr].setChecked(True)
-                    return
+            if not self._confirm_active_view_unsaved_changes():
+                if 0 <= curr < len(self.nav_buttons):
+                    self.nav_buttons[curr].setChecked(True)
+                return
 
         just_loaded = self._ensure_view_loaded(page_id)
 
@@ -547,11 +552,8 @@ class MainWindow(QMainWindow):
     def open_history_session(self, history_id: str) -> None:
         """Switch navigation to History tab and open the requested history session."""
         curr = self.stacked_widget.currentIndex()
-        if curr != 3:
-            curr_widget = self.stacked_widget.currentWidget()
-            if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
-                if not curr_widget.confirm_unsaved_changes():
-                    return
+        if curr != 3 and not self._confirm_active_view_unsaved_changes():
+            return
         self._ensure_view_loaded(3)
         if self.nav_buttons and len(self.nav_buttons) > 3:
             self.nav_buttons[3].setChecked(True)
@@ -561,11 +563,8 @@ class MainWindow(QMainWindow):
     def open_playlist(self, playlist_name_or_id: str) -> None:
         """Switch navigation to Playlists tab and select the requested playlist."""
         curr = self.stacked_widget.currentIndex()
-        if curr != 1:
-            curr_widget = self.stacked_widget.currentWidget()
-            if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
-                if not curr_widget.confirm_unsaved_changes():
-                    return
+        if curr != 1 and not self._confirm_active_view_unsaved_changes():
+            return
         self._ensure_view_loaded(1)
         if self.nav_buttons and len(self.nav_buttons) > 1:
             self.nav_buttons[1].setChecked(True)
@@ -576,11 +575,8 @@ class MainWindow(QMainWindow):
     def open_tag(self, tag_name_or_id: str) -> None:
         """Switch navigation to Tags tab and select the requested tag."""
         curr = self.stacked_widget.currentIndex()
-        if curr != 2:
-            curr_widget = self.stacked_widget.currentWidget()
-            if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
-                if not curr_widget.confirm_unsaved_changes():
-                    return
+        if curr != 2 and not self._confirm_active_view_unsaved_changes():
+            return
         self._ensure_view_loaded(2)
         if self.nav_buttons and len(self.nav_buttons) > 2:
             self.nav_buttons[2].setChecked(True)
@@ -591,11 +587,8 @@ class MainWindow(QMainWindow):
     def open_replace_file_for_track(self, track_data: Dict[str, Any]) -> None:
         """Switch navigation to Replace File tab and preselect track."""
         curr = self.stacked_widget.currentIndex()
-        if curr != 5:
-            curr_widget = self.stacked_widget.currentWidget()
-            if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
-                if not curr_widget.confirm_unsaved_changes():
-                    return
+        if curr != 5 and not self._confirm_active_view_unsaved_changes():
+            return
         self._ensure_view_loaded(5)
         if self.nav_buttons and len(self.nav_buttons) > 5:
             self.nav_buttons[5].setChecked(True)
@@ -605,11 +598,8 @@ class MainWindow(QMainWindow):
     def open_tracks_filtered_by_store(self, purchase_status: str, store_name: str) -> None:
         """Switch navigation to Tracks tab and apply store + purchase status filter."""
         curr = self.stacked_widget.currentIndex()
-        if curr != 0:
-            curr_widget = self.stacked_widget.currentWidget()
-            if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
-                if not curr_widget.confirm_unsaved_changes():
-                    return
+        if curr != 0 and not self._confirm_active_view_unsaved_changes():
+            return
         self._ensure_view_loaded(0)
         if self.nav_buttons and len(self.nav_buttons) > 0:
             self.nav_buttons[0].setChecked(True)
@@ -920,11 +910,15 @@ class MainWindow(QMainWindow):
         if not file_path:
             return
         if not is_export_library_path(file_path):
-            curr_widget = self.stacked_widget.currentWidget()
-            if curr_widget and hasattr(curr_widget, "confirm_unsaved_changes"):
-                if not curr_widget.confirm_unsaved_changes():
-                    return
+            if not self._confirm_active_view_unsaved_changes():
+                return
         self.load_database(file_path)
+
+    def _on_reload_db(self) -> None:
+        """Reload the active database after confirming unsaved changes."""
+        if not self._confirm_active_view_unsaved_changes():
+            return
+        self.load_database(self.db_path)
 
     def _setup_menu_bar(self) -> None:
         """Set up native application menu bar (Database & View menus)."""
@@ -940,7 +934,7 @@ class MainWindow(QMainWindow):
 
         act_reload_db = QAction("🔄 Reload Database", self)
         act_reload_db.setShortcut(QKeySequence.StandardKey.Refresh)
-        act_reload_db.triggered.connect(lambda: self.load_database(self.db_path))
+        act_reload_db.triggered.connect(self._on_reload_db)
         db_menu.addAction(act_reload_db)
 
         db_menu.addSeparator()
@@ -1019,7 +1013,9 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "Backup Failed", f"Failed to create backup:\n{err_msg}")
 
     def _on_open_restore_dialog(self) -> None:
-        """Open guided Restore dialog."""
+        """Open guided Restore dialog after confirming unsaved changes."""
+        if not self._confirm_active_view_unsaved_changes():
+            return
         dlg = RestoreDialog(parent=self, current_db_path=self.db_path)
         dlg.restore_completed.connect(self._on_restore_completed)
         dlg.exec()
