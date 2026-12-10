@@ -275,6 +275,305 @@ private func testAtomicRollbackOnSQLiteError() {
     }
 }
 
+// MARK: - TursoSyncService Snapshot Helpers & Tests
+
+private func tursoText(_ value: String?) -> [String: Any] {
+    if let v = value {
+        return ["type": "text", "value": v]
+    }
+    return ["type": "null"]
+}
+
+private func tursoInt(_ value: Int) -> [String: Any] {
+    ["type": "integer", "value": String(value)]
+}
+
+private func tursoFloat(_ value: Double) -> [String: Any] {
+    ["type": "float", "value": value]
+}
+
+private func tursoResult(rows: [[[String: Any]]]) -> [String: Any] {
+    [
+        "type": "ok",
+        "response": [
+            "type": "execute",
+            "result": [
+                "rows": rows
+            ]
+        ]
+    ]
+}
+
+private func tursoTrackRow(id: String, title: String, playCount: Int = 1) -> [[String: Any]] {
+    [
+        tursoText(id),
+        tursoText(title),
+        tursoText("Artist"),
+        tursoText("Album"),
+        tursoText("Techno"),
+        tursoFloat(130.0),
+        tursoText("8A"),
+        tursoInt(4),
+        tursoText("Peak"),
+        tursoInt(1),
+        tursoInt(playCount),
+        tursoText("2026-01-01"),
+        tursoText("2026-01-02")
+    ]
+}
+
+private func tursoPlaylistRow(id: String, name: String, parentId: String? = "root", seq: Int = 1) -> [[String: Any]] {
+    [
+        tursoText(id),
+        tursoText(name),
+        tursoText(parentId),
+        tursoInt(seq),
+        tursoInt(0),
+        tursoInt(0),
+        tursoText("2026-01-02")
+    ]
+}
+
+private func tursoPlaylistTrackRow(id: String, playlistId: String, trackId: String, trackNo: Int = 1) -> [[String: Any]] {
+    [
+        tursoText(id),
+        tursoText(playlistId),
+        tursoText(trackId),
+        tursoInt(trackNo)
+    ]
+}
+
+private func tursoTagRow(id: String, name: String, parentId: String? = nil, seq: Int = 1) -> [[String: Any]] {
+    [
+        tursoText(id),
+        tursoText(name),
+        tursoText(parentId),
+        tursoInt(seq),
+        tursoText("2026-01-02")
+    ]
+}
+
+private func tursoTrackTagRow(id: String, trackId: String, tagId: String) -> [[String: Any]] {
+    [
+        tursoText(id),
+        tursoText(trackId),
+        tursoText(tagId)
+    ]
+}
+
+private func seedAllTables(_ db: LocalDatabase) {
+    assertTrue(db.replaceTracks([
+        makeTrack(id: "t_old", title: "Stale Track"),
+        makeTrack(id: "t_keep", title: "Keep Track")
+    ]), "seed tracks")
+    assertTrue(db.replacePlaylists([
+        Playlist(id: "p_old", name: "Stale Playlist", parentId: "root", seq: 1, isFolder: false, attribute: 0, updatedAt: "t0"),
+        Playlist(id: "p_keep", name: "Keep Playlist", parentId: "root", seq: 2, isFolder: false, attribute: 0, updatedAt: "t0")
+    ]), "seed playlists")
+    assertTrue(db.replacePlaylistTracks([
+        PlaylistTrack(id: "pt_old", playlistId: "p_old", trackId: "t_old", trackNo: 1),
+        PlaylistTrack(id: "pt_keep", playlistId: "p_keep", trackId: "t_keep", trackNo: 1)
+    ]), "seed playlist_tracks")
+    assertTrue(db.replaceTags([
+        Tag(id: "g_old", name: "Stale Tag", parentId: nil, seq: 1, updatedAt: "t0"),
+        Tag(id: "g_keep", name: "Keep Tag", parentId: nil, seq: 2, updatedAt: "t0")
+    ]), "seed tags")
+    assertTrue(db.replaceTrackTags([
+        TrackTag(id: "tt_old", trackId: "t_old", tagId: "g_old"),
+        TrackTag(id: "tt_keep", trackId: "t_keep", tagId: "g_keep")
+    ]), "seed track_tags")
+}
+
+// 8. applyPulledSnapshot replaces and prunes stale rows across all 5 tables, skipping empty IDs
+private func testApplyPulledSnapshotReplacesAndPrunesAllTables() {
+    withTempDatabase { db, _ in
+        seedAllTables(db)
+
+        let payload: [[String: Any]] = [
+            tursoResult(rows: [
+                tursoTrackRow(id: "", title: "Empty Id Track"),
+                tursoTrackRow(id: "t_keep", title: "Keep Track Updated", playCount: 7),
+                tursoTrackRow(id: "t_new", title: "New Track", playCount: 2)
+            ]),
+            tursoResult(rows: [
+                tursoPlaylistRow(id: "", name: "Empty Id Playlist"),
+                tursoPlaylistRow(id: "p_keep", name: "Keep Playlist Updated", parentId: nil, seq: 3),
+                tursoPlaylistRow(id: "p_new", name: "New Playlist", parentId: "root", seq: 4)
+            ]),
+            tursoResult(rows: [
+                tursoPlaylistTrackRow(id: "pt_new", playlistId: "p_new", trackId: "t_new", trackNo: 1)
+            ]),
+            tursoResult(rows: [
+                tursoTagRow(id: "", name: "Empty Id Tag"),
+                tursoTagRow(id: "g_new", name: "New Tag", parentId: nil, seq: 1)
+            ]),
+            tursoResult(rows: [
+                tursoTrackTagRow(id: "tt_new", trackId: "t_new", tagId: "g_new")
+            ])
+        ]
+
+        do {
+            let counts = try TursoSyncService.shared.applyPulledSnapshot(results: payload, to: db)
+            assertEqual(counts.tracks, 2, "returned track count must exclude empty-id rows")
+            assertEqual(counts.playlists, 2, "returned playlist count must exclude empty-id rows")
+            assertEqual(counts.tags, 1, "returned tag count must exclude empty-id rows")
+        } catch {
+            fputs("Unexpected error in testApplyPulledSnapshotReplacesAndPrunesAllTables: \(error)\n", stderr)
+            exit(1)
+        }
+
+        assertEqual(db.getAllTracks().map(\.id).sorted(), ["t_keep", "t_new"], "stale track must be pruned")
+        assertEqual(db.getTrack(byId: "t_keep")?.title, "Keep Track Updated", "updated track title must persist")
+        let playlists = db.getAllPlaylists()
+        assertEqual(playlists.map(\.id).sorted(), ["p_keep", "p_new"], "stale playlist must be pruned")
+        assertEqual(playlists.first { $0.id == "p_keep" }?.parentId, nil, "turso null parentId must decode as nil")
+        assertEqual(db.getTrackIdsForPlaylist(playlistId: "p_old"), Set<String>(), "stale playlist_tracks must be pruned")
+        assertEqual(db.getTrackIdsForPlaylist(playlistId: "p_new"), Set(["t_new"]), "new playlist_tracks must be persisted")
+        assertEqual(db.getAllTags().map(\.id), ["g_new"], "stale tags must be pruned")
+        assertEqual(db.getTrackIdsForTag(tagId: "g_old"), Set<String>(), "stale track_tags must be pruned")
+        assertEqual(db.getTrackIdsForTag(tagId: "g_new"), Set(["t_new"]), "new track_tags must be persisted")
+    }
+}
+
+// 9. applyPulledSnapshot throws on malformed payload without mutating any local table
+private func testApplyPulledSnapshotThrowsOnMalformedPayloadWithoutMutatingDB() {
+    withTempDatabase { db, _ in
+        seedAllTables(db)
+
+        // (a) Fewer than 5 results
+        let shortPayload = [tursoResult(rows: [tursoTrackRow(id: "t_other", title: "Other")])]
+        var threwShort = false
+        do {
+            _ = try TursoSyncService.shared.applyPulledSnapshot(results: shortPayload, to: db)
+        } catch {
+            threwShort = true
+        }
+        assertTrue(threwShort, "payload with < 5 results must throw")
+
+        // (b) 5 results where results[3] (tags) is missing "rows"
+        let malformedPayload: [[String: Any]] = [
+            tursoResult(rows: [tursoTrackRow(id: "t_other", title: "Other")]),
+            tursoResult(rows: [tursoPlaylistRow(id: "p_other", name: "Other")]),
+            tursoResult(rows: []),
+            ["type": "ok", "response": ["type": "execute", "result": ["cols": []]]],
+            tursoResult(rows: [])
+        ]
+        var threwMalformed = false
+        do {
+            _ = try TursoSyncService.shared.applyPulledSnapshot(results: malformedPayload, to: db)
+        } catch {
+            threwMalformed = true
+        }
+        assertTrue(threwMalformed, "malformed tags result without rows must throw")
+
+        // All 5 tables must remain completely untouched
+        assertEqual(db.getAllTracks().map(\.id).sorted(), ["t_keep", "t_old"], "tracks untouched after malformed payload")
+        assertEqual(db.getAllPlaylists().map(\.id).sorted(), ["p_keep", "p_old"], "playlists untouched after malformed payload")
+        assertEqual(db.getTrackIdsForPlaylist(playlistId: "p_old"), Set(["t_old"]), "playlist_tracks untouched")
+        assertEqual(db.getAllTags().map(\.id).sorted(), ["g_keep", "g_old"], "tags untouched")
+        assertEqual(db.getTrackIdsForTag(tagId: "g_old"), Set(["t_old"]), "track_tags untouched")
+    }
+}
+
+// 10. applyPulledSnapshot preserves entire local cache when remote returns empty rows
+private func testApplyPulledSnapshotEmptyRemoteSnapshotPreservesLocalCache() {
+    withTempDatabase { db, _ in
+        seedAllTables(db)
+
+        let emptyPayload: [[String: Any]] = [
+            tursoResult(rows: []),
+            tursoResult(rows: []),
+            tursoResult(rows: []),
+            tursoResult(rows: []),
+            tursoResult(rows: [])
+        ]
+
+        do {
+            let counts = try TursoSyncService.shared.applyPulledSnapshot(results: emptyPayload, to: db)
+            assertEqual(counts.tracks, 0, "empty tracks count")
+            assertEqual(counts.playlists, 0, "empty playlists count")
+            assertEqual(counts.tags, 0, "empty tags count")
+        } catch {
+            fputs("Unexpected error in testApplyPulledSnapshotEmptyRemoteSnapshotPreservesLocalCache: \(error)\n", stderr)
+            exit(1)
+        }
+
+        assertEqual(db.getAllTracks().map(\.id).sorted(), ["t_keep", "t_old"], "tracks preserved on empty remote snapshot")
+        assertEqual(db.getAllPlaylists().map(\.id).sorted(), ["p_keep", "p_old"], "playlists preserved on empty remote snapshot")
+        assertEqual(db.getTrackIdsForPlaylist(playlistId: "p_old"), Set(["t_old"]), "playlist_tracks preserved when playlists empty")
+        assertEqual(db.getAllTags().map(\.id).sorted(), ["g_keep", "g_old"], "tags preserved on empty remote snapshot")
+        assertEqual(db.getTrackIdsForTag(tagId: "g_old"), Set(["t_old"]), "track_tags preserved when tags empty")
+    }
+}
+
+// 11. applyPulledSnapshot clears join tables when entities are present and join tables are empty
+private func testApplyPulledSnapshotAllowsEmptyJoinTablesWhenEntitiesPresent() {
+    withTempDatabase { db, _ in
+        seedAllTables(db)
+
+        let payload: [[String: Any]] = [
+            tursoResult(rows: [tursoTrackRow(id: "t_only", title: "Only Track")]),
+            tursoResult(rows: [tursoPlaylistRow(id: "p_only", name: "Only Playlist")]),
+            tursoResult(rows: []),
+            tursoResult(rows: [tursoTagRow(id: "g_only", name: "Only Tag")]),
+            tursoResult(rows: [])
+        ]
+
+        do {
+            let counts = try TursoSyncService.shared.applyPulledSnapshot(results: payload, to: db)
+            assertEqual(counts.tracks, 1, "1 track")
+            assertEqual(counts.playlists, 1, "1 playlist")
+            assertEqual(counts.tags, 1, "1 tag")
+        } catch {
+            fputs("Unexpected error in testApplyPulledSnapshotAllowsEmptyJoinTablesWhenEntitiesPresent: \(error)\n", stderr)
+            exit(1)
+        }
+
+        assertEqual(db.getAllTracks().map(\.id), ["t_only"], "new track persisted")
+        assertEqual(db.getAllPlaylists().map(\.id), ["p_only"], "new playlist persisted")
+        assertEqual(db.getAllTags().map(\.id), ["g_only"], "new tag persisted")
+        assertEqual(db.getTrackIdsForPlaylist(playlistId: "p_old"), Set<String>(), "old playlist_tracks cleared")
+        assertEqual(db.getTrackIdsForPlaylist(playlistId: "p_only"), Set<String>(), "playlist_tracks empty")
+        assertEqual(db.getTrackIdsForTag(tagId: "g_old"), Set<String>(), "old track_tags cleared")
+        assertEqual(db.getTrackIdsForTag(tagId: "g_only"), Set<String>(), "track_tags empty")
+    }
+}
+
+// 12. applyPulledSnapshot preserves mobile_* while CREATE_PLAYLIST is PENDING and prunes once PROCESSED
+private func testApplyPulledSnapshotRespectsPendingVsProcessedMobilePlaylist() {
+    withTempDatabase { db, _ in
+        let mobileId = db.createPlaylistLocally(name: "Mobile Crate", parentId: nil)
+        db.addChangelogEvent(action: "CREATE_PLAYLIST", payload: ["name": "Mobile Crate"])
+
+        let payload: [[String: Any]] = [
+            tursoResult(rows: [tursoTrackRow(id: "t1", title: "Track 1")]),
+            tursoResult(rows: [tursoPlaylistRow(id: "p1", name: "Remote Crate")]),
+            tursoResult(rows: []),
+            tursoResult(rows: [tursoTagRow(id: "g1", name: "Tag 1")]),
+            tursoResult(rows: [])
+        ]
+
+        do {
+            _ = try TursoSyncService.shared.applyPulledSnapshot(results: payload, to: db)
+        } catch {
+            fputs("Unexpected error on pending pull: \(error)\n", stderr)
+            exit(1)
+        }
+        assertEqual(Set(db.getAllPlaylists().map(\.id)), Set([mobileId, "p1"]), "mobile_* preserved while PENDING")
+
+        let eventId = db.getAllChangelogEvents()[0].id
+        db.updateEventStatus(id: eventId, status: "PROCESSED", processedAt: "2026-01-02T00:00:00Z")
+
+        do {
+            _ = try TursoSyncService.shared.applyPulledSnapshot(results: payload, to: db)
+        } catch {
+            fputs("Unexpected error on processed pull: \(error)\n", stderr)
+            exit(1)
+        }
+        assertEqual(db.getAllPlaylists().map(\.id), ["p1"], "mobile_* pruned once CREATE_PLAYLIST is PROCESSED")
+    }
+}
+
 @main
 struct LocalDatabaseSyncTestRunner {
     static func main() {
@@ -286,6 +585,11 @@ struct LocalDatabaseSyncTestRunner {
             ("testReplaceTagsPrunesDeletedAndGuardsEmptySnapshot", testReplaceTagsPrunesDeletedAndGuardsEmptySnapshot),
             ("testReplaceTracksPrunesDeletedFiltersStreamingClampsPlayCountAndGuardsEmpty", testReplaceTracksPrunesDeletedFiltersStreamingClampsPlayCountAndGuardsEmpty),
             ("testAtomicRollbackOnSQLiteError", testAtomicRollbackOnSQLiteError),
+            ("testApplyPulledSnapshotReplacesAndPrunesAllTables", testApplyPulledSnapshotReplacesAndPrunesAllTables),
+            ("testApplyPulledSnapshotThrowsOnMalformedPayloadWithoutMutatingDB", testApplyPulledSnapshotThrowsOnMalformedPayloadWithoutMutatingDB),
+            ("testApplyPulledSnapshotEmptyRemoteSnapshotPreservesLocalCache", testApplyPulledSnapshotEmptyRemoteSnapshotPreservesLocalCache),
+            ("testApplyPulledSnapshotAllowsEmptyJoinTablesWhenEntitiesPresent", testApplyPulledSnapshotAllowsEmptyJoinTablesWhenEntitiesPresent),
+            ("testApplyPulledSnapshotRespectsPendingVsProcessedMobilePlaylist", testApplyPulledSnapshotRespectsPendingVsProcessedMobilePlaylist),
         ]
         for (name, fn) in tests {
             fn()
