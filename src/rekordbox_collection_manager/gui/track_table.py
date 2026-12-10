@@ -2600,8 +2600,8 @@ class TracksTableWidget(QTableView):
         self._update_staged_ui()
         if self.selectionModel():
             self.selectionModel().clear()
-        self._model.set_records(records)
         self._update_index_column_width()
+        self._model.set_records(records)
 
     def update_track_record(self, row_idx: int, track: Dict[str, Any]) -> None:
         """Update track record for a row and refresh all table cells."""
