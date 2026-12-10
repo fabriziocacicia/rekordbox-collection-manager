@@ -75,8 +75,8 @@ private func testReplacePlaylistsPrunesDeletedAndUpdatesExisting() {
         assertTrue(db.replacePlaylists(initial), "initial replacePlaylists should succeed")
 
         let updatedSnapshot = [
-            Playlist(id: "100", name: "Warmup Edited", parentId: nil, seq: 5, isFolder: false, attribute: 0, updatedAt: "t2"),
-            Playlist(id: "400", name: "Peak Time", parentId: "root", seq: 1, isFolder: false, attribute: 0, updatedAt: "t2")
+            Playlist(id: "400", name: "Peak Time", parentId: "root", seq: 1, isFolder: false, attribute: 0, updatedAt: "t2"),
+            Playlist(id: "100", name: "Warmup Edited", parentId: nil, seq: 5, isFolder: false, attribute: 0, updatedAt: "t2")
         ]
         let ok = db.replacePlaylists(updatedSnapshot)
         assertTrue(ok, "replacePlaylists with non-empty snapshot should succeed")
@@ -574,6 +574,60 @@ private func testApplyPulledSnapshotRespectsPendingVsProcessedMobilePlaylist() {
     }
 }
 
+// 13. replacePlaylists prunes mobile_* when only non-CREATE_PLAYLIST events are PENDING
+private func testReplacePlaylistsPrunesMobileWhenOnlyNonCreatePlaylistEventIsPending() {
+    withTempDatabase { db, _ in
+        let mobileId = db.createPlaylistLocally(name: "Orphan Mobile Crate", parentId: nil)
+        db.addChangelogEvent(action: "UPDATE_TRACK", payload: ["track_id": "t1", "title": "Edited"])
+
+        let remote = [
+            Playlist(id: "700", name: "Remote Crate", parentId: "root", seq: 1, isFolder: false, attribute: 0, updatedAt: "t2")
+        ]
+        assertTrue(db.replacePlaylists(remote), "replacePlaylists should succeed")
+
+        let remainingIds = db.getAllPlaylists().map(\.id)
+        assertEqual(remainingIds, ["700"], "PENDING non-CREATE_PLAYLIST event must not keep stale mobile_* playlist")
+        assertTrue(!remainingIds.contains(mobileId), "orphan mobile_* id must be pruned")
+    }
+}
+
+// 14. applyPulledSnapshot throws and rolls back ALL 5 tables atomically on SQLite failure
+private func testApplyPulledSnapshotRollsBackAllTablesAndThrowsOnSQLiteFailure() {
+    withTempDatabase { db, dbPath in
+        seedAllTables(db)
+
+        execSQL(dbPath, """
+        CREATE TRIGGER fail_snapshot_tt BEFORE INSERT ON track_tags WHEN NEW.id = 'boom'
+        BEGIN SELECT RAISE(ABORT, 'simulated snapshot failure'); END;
+        """)
+
+        let payload: [[String: Any]] = [
+            tursoResult(rows: [tursoTrackRow(id: "t_new", title: "New Track")]),
+            tursoResult(rows: [tursoPlaylistRow(id: "p_new", name: "New Playlist")]),
+            tursoResult(rows: [tursoPlaylistTrackRow(id: "pt_new", playlistId: "p_new", trackId: "t_new", trackNo: 1)]),
+            tursoResult(rows: [tursoTagRow(id: "g_new", name: "New Tag")]),
+            tursoResult(rows: [
+                tursoTrackTagRow(id: "tt_ok", trackId: "t_new", tagId: "g_new"),
+                tursoTrackTagRow(id: "boom", trackId: "t_new", tagId: "g_new")
+            ])
+        ]
+
+        var didThrow = false
+        do {
+            _ = try TursoSyncService.shared.applyPulledSnapshot(results: payload, to: db)
+        } catch {
+            didThrow = true
+        }
+        assertTrue(didThrow, "applyPulledSnapshot must throw when SQLite write fails")
+
+        assertEqual(db.getAllTracks().map(\.id).sorted(), ["t_keep", "t_old"], "tracks must roll back when later table fails")
+        assertEqual(db.getAllPlaylists().map(\.id).sorted(), ["p_keep", "p_old"], "playlists must roll back when later table fails")
+        assertEqual(db.getTrackIdsForPlaylist(playlistId: "p_old"), Set(["t_old"]), "playlist_tracks must roll back")
+        assertEqual(db.getAllTags().map(\.id).sorted(), ["g_keep", "g_old"], "tags must roll back when track_tags fails")
+        assertEqual(db.getTrackIdsForTag(tagId: "g_old"), Set(["t_old"]), "track_tags must roll back")
+    }
+}
+
 @main
 struct LocalDatabaseSyncTestRunner {
     static func main() {
@@ -590,6 +644,8 @@ struct LocalDatabaseSyncTestRunner {
             ("testApplyPulledSnapshotEmptyRemoteSnapshotPreservesLocalCache", testApplyPulledSnapshotEmptyRemoteSnapshotPreservesLocalCache),
             ("testApplyPulledSnapshotAllowsEmptyJoinTablesWhenEntitiesPresent", testApplyPulledSnapshotAllowsEmptyJoinTablesWhenEntitiesPresent),
             ("testApplyPulledSnapshotRespectsPendingVsProcessedMobilePlaylist", testApplyPulledSnapshotRespectsPendingVsProcessedMobilePlaylist),
+            ("testReplacePlaylistsPrunesMobileWhenOnlyNonCreatePlaylistEventIsPending", testReplacePlaylistsPrunesMobileWhenOnlyNonCreatePlaylistEventIsPending),
+            ("testApplyPulledSnapshotRollsBackAllTablesAndThrowsOnSQLiteFailure", testApplyPulledSnapshotRollsBackAllTablesAndThrowsOnSQLiteFailure),
         ]
         for (name, fn) in tests {
             fn()

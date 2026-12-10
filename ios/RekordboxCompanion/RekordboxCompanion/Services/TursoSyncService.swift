@@ -175,15 +175,13 @@ final class TursoSyncService {
             ))
         }
 
-        if !tracks.isEmpty {
-            database.replaceTracks(tracks)
-        }
-        if !playlists.isEmpty && database.replacePlaylists(playlists) {
-            database.replacePlaylistTracks(ptList)
-        }
-        if !tags.isEmpty && database.replaceTags(tags) {
-            database.replaceTrackTags(ttList)
-        }
+        try database.replaceCollectionSnapshot(
+            tracks: tracks,
+            playlists: playlists,
+            playlistTracks: ptList,
+            tags: tags,
+            trackTags: ttList
+        )
 
         return (tracks.count, playlists.count, tags.count)
     }
@@ -200,10 +198,9 @@ final class TursoSyncService {
         let results = try await executePipeline(requests: requests)
         let counts = try applyPulledSnapshot(results: results, to: LocalDatabase.shared)
 
-        // 6. Safely Pull History Sessions & Event Statuses
+        // 6. Safely Pull History Sessions
         Task {
             _ = try? await self.pullHistorySessions()
-            _ = try? await self.pullEventStatuses()
         }
 
         return counts

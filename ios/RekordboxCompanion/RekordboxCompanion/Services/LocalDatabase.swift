@@ -4,6 +4,14 @@ import SQLite3
 final class LocalDatabase {
     static let shared = LocalDatabase()
     private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    private static let deletePlaylistsPreservingPendingMobileSQL = """
+    DELETE FROM playlists
+    WHERE SUBSTR(id, 1, 7) != 'mobile_'
+       OR NOT EXISTS (
+           SELECT 1 FROM changelog_events
+           WHERE UPPER(action) = 'CREATE_PLAYLIST' AND UPPER(status) = 'PENDING'
+       );
+    """
     private var db: OpaquePointer?
 
     private convenience init() {
@@ -141,24 +149,20 @@ final class LocalDatabase {
         sqlite3_exec(db, "DELETE FROM live_session_tracks WHERE session_id NOT IN (SELECT id FROM live_sessions);", nil, nil, nil)
     }
 
-    // MARK: - Upsert & Replace Functions
-    private func hasPendingCreatePlaylistEvents() -> Bool {
-        let sql = "SELECT 1 FROM changelog_events WHERE UPPER(action) = 'CREATE_PLAYLIST' AND UPPER(status) = 'PENDING' LIMIT 1;"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let prepared = stmt else {
-            return false
-        }
-        defer { sqlite3_finalize(prepared) }
-        return sqlite3_step(prepared) == SQLITE_ROW
+    // MARK: - Collection Snapshot Replace Functions
+    private func sqliteError(context: String) -> NSError {
+        let code = Int(sqlite3_errcode(db))
+        let message = sqlite3_errmsg(db).map { String(cString: $0) } ?? "SQLite error"
+        return NSError(
+            domain: "LocalDatabase",
+            code: code,
+            userInfo: [NSLocalizedDescriptionKey: "\(context): \(message)"]
+        )
     }
 
-    private func executeTransactionalReplace(
-        deleteSQL: String,
-        insertSQL: String,
-        writeRows: (OpaquePointer) -> Bool
-    ) -> Bool {
+    private func runInTransaction(_ body: () throws -> Void) throws {
         guard sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil) == SQLITE_OK else {
-            return false
+            throw sqliteError(context: "BEGIN TRANSACTION failed")
         }
         var committed = false
         defer {
@@ -166,67 +170,37 @@ final class LocalDatabase {
                 sqlite3_exec(db, "ROLLBACK;", nil, nil, nil)
             }
         }
+        try body()
+        guard sqlite3_exec(db, "COMMIT;", nil, nil, nil) == SQLITE_OK else {
+            throw sqliteError(context: "COMMIT failed")
+        }
+        committed = true
+    }
+
+    private func replaceTableRows(
+        deleteSQL: String,
+        insertSQL: String,
+        writeRows: (OpaquePointer) throws -> Void
+    ) throws {
         guard sqlite3_exec(db, deleteSQL, nil, nil, nil) == SQLITE_OK else {
-            return false
+            throw sqliteError(context: "DELETE failed")
         }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, insertSQL, -1, &stmt, nil) == SQLITE_OK,
               let preparedStmt = stmt else {
-            return false
+            throw sqliteError(context: "sqlite3_prepare_v2 failed")
         }
         defer { sqlite3_finalize(preparedStmt) }
-        guard writeRows(preparedStmt) else {
-            return false
-        }
-        guard sqlite3_exec(db, "COMMIT;", nil, nil, nil) == SQLITE_OK else {
-            return false
-        }
-        committed = true
-        return true
+        try writeRows(preparedStmt)
     }
 
-    func upsertTracks(_ tracks: [Track]) {
-        let nonStreaming = tracks.filter { !$0.isStreaming }
-        let sql = """
-        INSERT OR REPLACE INTO tracks 
-        (id, title, artist, album, genre, bpm, key_name, rating, comment, color_id, dj_play_count, date_added, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
-        for t in nonStreaming {
-            sqlite3_bind_text(stmt, 1, (t.id as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 2, (t.title as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 3, (t.artist as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 4, (t.album as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 5, (t.genre as NSString).utf8String, -1, nil)
-            sqlite3_bind_double(stmt, 6, t.bpm)
-            sqlite3_bind_text(stmt, 7, (t.keyName as NSString).utf8String, -1, nil)
-            sqlite3_bind_int(stmt, 8, Int32(t.rating))
-            sqlite3_bind_text(stmt, 9, (t.comment as NSString).utf8String, -1, nil)
-            sqlite3_bind_int(stmt, 10, Int32(t.colorId))
-            sqlite3_bind_int(stmt, 11, Int32(max(0, t.djPlayCount)))
-            sqlite3_bind_text(stmt, 12, (t.dateAdded as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 13, (t.updatedAt as NSString).utf8String, -1, nil)
-            sqlite3_step(stmt)
-            sqlite3_reset(stmt)
-        }
-        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
-        sqlite3_finalize(stmt)
-    }
-
-    @discardableResult
-    func replaceTracks(_ tracks: [Track]) -> Bool {
-        let nonStreaming = tracks.filter { !$0.isStreaming }
-        guard !nonStreaming.isEmpty else { return false }
-
+    private func writeTracksInTransaction(_ nonStreaming: [Track]) throws {
         let insertSQL = """
         INSERT OR REPLACE INTO tracks
         (id, title, artist, album, genre, bpm, key_name, rating, comment, color_id, dj_play_count, date_added, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """
-        return executeTransactionalReplace(deleteSQL: "DELETE FROM tracks;", insertSQL: insertSQL) { stmt in
+        try replaceTableRows(deleteSQL: "DELETE FROM tracks;", insertSQL: insertSQL) { stmt in
             for t in nonStreaming {
                 sqlite3_bind_text(stmt, 1, (t.id as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
                 sqlite3_bind_text(stmt, 2, (t.title as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
@@ -241,49 +215,18 @@ final class LocalDatabase {
                 sqlite3_bind_int(stmt, 11, Int32(max(0, t.djPlayCount)))
                 sqlite3_bind_text(stmt, 12, (t.dateAdded as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
                 sqlite3_bind_text(stmt, 13, (t.updatedAt as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
-                guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
+                guard sqlite3_step(stmt) == SQLITE_DONE else {
+                    throw sqliteError(context: "INSERT track failed")
+                }
                 sqlite3_reset(stmt)
                 sqlite3_clear_bindings(stmt)
             }
-            return true
         }
     }
 
-    func upsertPlaylists(_ playlists: [Playlist]) {
-        let sql = "INSERT OR REPLACE INTO playlists (id, name, parent_id, seq, is_folder, attribute, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?);"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
-        for p in playlists {
-            sqlite3_bind_text(stmt, 1, (p.id as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 2, (p.name as NSString).utf8String, -1, nil)
-            if let pid = p.parentId {
-                sqlite3_bind_text(stmt, 3, (pid as NSString).utf8String, -1, nil)
-            } else {
-                sqlite3_bind_null(stmt, 3)
-            }
-            sqlite3_bind_int(stmt, 4, Int32(p.seq))
-            sqlite3_bind_int(stmt, 5, p.isFolder ? 1 : 0)
-            sqlite3_bind_int(stmt, 6, Int32(p.attribute))
-            sqlite3_bind_text(stmt, 7, (p.updatedAt as NSString).utf8String, -1, nil)
-            sqlite3_step(stmt)
-            sqlite3_reset(stmt)
-        }
-        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
-        sqlite3_finalize(stmt)
-    }
-
-    @discardableResult
-    func replacePlaylists(_ playlists: [Playlist]) -> Bool {
-        guard !playlists.isEmpty else { return false }
-
-        // Keep optimistic mobile_* rows only while CREATE_PLAYLIST events remain PENDING.
-        let deleteSQL = hasPendingCreatePlaylistEvents()
-            ? "DELETE FROM playlists WHERE SUBSTR(id, 1, 7) != 'mobile_';"
-            : "DELETE FROM playlists;"
+    private func writePlaylistsInTransaction(_ playlists: [Playlist]) throws {
         let insertSQL = "INSERT OR REPLACE INTO playlists (id, name, parent_id, seq, is_folder, attribute, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?);"
-
-        return executeTransactionalReplace(deleteSQL: deleteSQL, insertSQL: insertSQL) { stmt in
+        try replaceTableRows(deleteSQL: LocalDatabase.deletePlaylistsPreservingPendingMobileSQL, insertSQL: insertSQL) { stmt in
             for p in playlists {
                 sqlite3_bind_text(stmt, 1, (p.id as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
                 sqlite3_bind_text(stmt, 2, (p.name as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
@@ -296,76 +239,35 @@ final class LocalDatabase {
                 sqlite3_bind_int(stmt, 5, p.isFolder ? 1 : 0)
                 sqlite3_bind_int(stmt, 6, Int32(p.attribute))
                 sqlite3_bind_text(stmt, 7, (p.updatedAt as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
-                guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
+                guard sqlite3_step(stmt) == SQLITE_DONE else {
+                    throw sqliteError(context: "INSERT playlist failed")
+                }
                 sqlite3_reset(stmt)
                 sqlite3_clear_bindings(stmt)
             }
-            return true
         }
     }
 
-    func upsertPlaylistTracks(_ ptList: [PlaylistTrack]) {
-        let sql = "INSERT OR REPLACE INTO playlist_tracks (id, playlist_id, track_id, track_no) VALUES (?, ?, ?, ?);"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
-        for pt in ptList {
-            sqlite3_bind_text(stmt, 1, (pt.id as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 2, (pt.playlistId as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 3, (pt.trackId as NSString).utf8String, -1, nil)
-            sqlite3_bind_int(stmt, 4, Int32(pt.trackNo))
-            sqlite3_step(stmt)
-            sqlite3_reset(stmt)
-        }
-        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
-        sqlite3_finalize(stmt)
-    }
-
-    @discardableResult
-    func replacePlaylistTracks(_ ptList: [PlaylistTrack]) -> Bool {
+    private func writePlaylistTracksInTransaction(_ ptList: [PlaylistTrack]) throws {
         let insertSQL = "INSERT OR REPLACE INTO playlist_tracks (id, playlist_id, track_id, track_no) VALUES (?, ?, ?, ?);"
-        return executeTransactionalReplace(deleteSQL: "DELETE FROM playlist_tracks;", insertSQL: insertSQL) { stmt in
+        try replaceTableRows(deleteSQL: "DELETE FROM playlist_tracks;", insertSQL: insertSQL) { stmt in
             for pt in ptList {
                 sqlite3_bind_text(stmt, 1, (pt.id as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
                 sqlite3_bind_text(stmt, 2, (pt.playlistId as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
                 sqlite3_bind_text(stmt, 3, (pt.trackId as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
                 sqlite3_bind_int(stmt, 4, Int32(pt.trackNo))
-                guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
+                guard sqlite3_step(stmt) == SQLITE_DONE else {
+                    throw sqliteError(context: "INSERT playlist_track failed")
+                }
                 sqlite3_reset(stmt)
                 sqlite3_clear_bindings(stmt)
             }
-            return true
         }
     }
 
-    func upsertTags(_ tags: [Tag]) {
-        let sql = "INSERT OR REPLACE INTO tags (id, name, parent_id, seq, updated_at) VALUES (?, ?, ?, ?, ?);"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
-        for t in tags {
-            sqlite3_bind_text(stmt, 1, (t.id as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 2, (t.name as NSString).utf8String, -1, nil)
-            if let pid = t.parentId {
-                sqlite3_bind_text(stmt, 3, (pid as NSString).utf8String, -1, nil)
-            } else {
-                sqlite3_bind_null(stmt, 3)
-            }
-            sqlite3_bind_int(stmt, 4, Int32(t.seq))
-            sqlite3_bind_text(stmt, 5, (t.updatedAt as NSString).utf8String, -1, nil)
-            sqlite3_step(stmt)
-            sqlite3_reset(stmt)
-        }
-        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
-        sqlite3_finalize(stmt)
-    }
-
-    @discardableResult
-    func replaceTags(_ tags: [Tag]) -> Bool {
-        guard !tags.isEmpty else { return false }
-
+    private func writeTagsInTransaction(_ tags: [Tag]) throws {
         let insertSQL = "INSERT OR REPLACE INTO tags (id, name, parent_id, seq, updated_at) VALUES (?, ?, ?, ?, ?);"
-        return executeTransactionalReplace(deleteSQL: "DELETE FROM tags;", insertSQL: insertSQL) { stmt in
+        try replaceTableRows(deleteSQL: "DELETE FROM tags;", insertSQL: insertSQL) { stmt in
             for t in tags {
                 sqlite3_bind_text(stmt, 1, (t.id as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
                 sqlite3_bind_text(stmt, 2, (t.name as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
@@ -376,43 +278,108 @@ final class LocalDatabase {
                 }
                 sqlite3_bind_int(stmt, 4, Int32(t.seq))
                 sqlite3_bind_text(stmt, 5, (t.updatedAt as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
-                guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
+                guard sqlite3_step(stmt) == SQLITE_DONE else {
+                    throw sqliteError(context: "INSERT tag failed")
+                }
                 sqlite3_reset(stmt)
                 sqlite3_clear_bindings(stmt)
             }
-            return true
         }
     }
 
-    func upsertTrackTags(_ ttList: [TrackTag]) {
-        let sql = "INSERT OR REPLACE INTO track_tags (id, track_id, tag_id) VALUES (?, ?, ?);"
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
-        sqlite3_exec(db, "BEGIN TRANSACTION;", nil, nil, nil)
-        for tt in ttList {
-            sqlite3_bind_text(stmt, 1, (tt.id as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 2, (tt.trackId as NSString).utf8String, -1, nil)
-            sqlite3_bind_text(stmt, 3, (tt.tagId as NSString).utf8String, -1, nil)
-            sqlite3_step(stmt)
-            sqlite3_reset(stmt)
-        }
-        sqlite3_exec(db, "COMMIT;", nil, nil, nil)
-        sqlite3_finalize(stmt)
-    }
-
-    @discardableResult
-    func replaceTrackTags(_ ttList: [TrackTag]) -> Bool {
+    private func writeTrackTagsInTransaction(_ ttList: [TrackTag]) throws {
         let insertSQL = "INSERT OR REPLACE INTO track_tags (id, track_id, tag_id) VALUES (?, ?, ?);"
-        return executeTransactionalReplace(deleteSQL: "DELETE FROM track_tags;", insertSQL: insertSQL) { stmt in
+        try replaceTableRows(deleteSQL: "DELETE FROM track_tags;", insertSQL: insertSQL) { stmt in
             for tt in ttList {
                 sqlite3_bind_text(stmt, 1, (tt.id as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
                 sqlite3_bind_text(stmt, 2, (tt.trackId as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
                 sqlite3_bind_text(stmt, 3, (tt.tagId as NSString).utf8String, -1, LocalDatabase.sqliteTransient)
-                guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
+                guard sqlite3_step(stmt) == SQLITE_DONE else {
+                    throw sqliteError(context: "INSERT track_tag failed")
+                }
                 sqlite3_reset(stmt)
                 sqlite3_clear_bindings(stmt)
             }
+        }
+    }
+
+    func replaceCollectionSnapshot(
+        tracks: [Track],
+        playlists: [Playlist],
+        playlistTracks: [PlaylistTrack],
+        tags: [Tag],
+        trackTags: [TrackTag]
+    ) throws {
+        let nonStreamingTracks = tracks.filter { !$0.isStreaming }
+        guard !nonStreamingTracks.isEmpty || !playlists.isEmpty || !tags.isEmpty else {
+            return
+        }
+        try runInTransaction {
+            if !nonStreamingTracks.isEmpty {
+                try writeTracksInTransaction(nonStreamingTracks)
+            }
+            if !playlists.isEmpty {
+                try writePlaylistsInTransaction(playlists)
+                try writePlaylistTracksInTransaction(playlistTracks)
+            }
+            if !tags.isEmpty {
+                try writeTagsInTransaction(tags)
+                try writeTrackTagsInTransaction(trackTags)
+            }
+        }
+    }
+
+    @discardableResult
+    func replaceTracks(_ tracks: [Track]) -> Bool {
+        let nonStreaming = tracks.filter { !$0.isStreaming }
+        guard !nonStreaming.isEmpty else { return false }
+        do {
+            try runInTransaction { try writeTracksInTransaction(nonStreaming) }
             return true
+        } catch {
+            return false
+        }
+    }
+
+    @discardableResult
+    func replacePlaylists(_ playlists: [Playlist]) -> Bool {
+        guard !playlists.isEmpty else { return false }
+        do {
+            try runInTransaction { try writePlaylistsInTransaction(playlists) }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    @discardableResult
+    func replacePlaylistTracks(_ ptList: [PlaylistTrack]) -> Bool {
+        do {
+            try runInTransaction { try writePlaylistTracksInTransaction(ptList) }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    @discardableResult
+    func replaceTags(_ tags: [Tag]) -> Bool {
+        guard !tags.isEmpty else { return false }
+        do {
+            try runInTransaction { try writeTagsInTransaction(tags) }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    @discardableResult
+    func replaceTrackTags(_ ttList: [TrackTag]) -> Bool {
+        do {
+            try runInTransaction { try writeTrackTagsInTransaction(ttList) }
+            return true
+        } catch {
+            return false
         }
     }
 
