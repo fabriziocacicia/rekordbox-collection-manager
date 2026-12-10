@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **ios**: Prune deleted `playlists`, `tags`, and `tracks` from the local SQLite cache during Turso collection pulls using atomic transactions with `ROLLBACK` on error and empty/malformed snapshot guards, preserving optimistic `mobile_*` playlists while `CREATE_PLAYLIST` events remain `PENDING` and reconciling event statuses before pulling (#49)
+
 ## [0.24.4] - 2026-12-09
 
 ### Changed

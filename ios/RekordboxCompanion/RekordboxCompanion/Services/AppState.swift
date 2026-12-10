@@ -57,11 +57,11 @@ final class AppState {
             // 1. Push any pending local events to Turso
             _ = try await TursoSyncService.shared.pushPendingEvents()
 
-            // 2. Pull fresh collection from Turso
-            _ = try await TursoSyncService.shared.pullLatestCollection()
-
-            // 3. Pull latest event statuses from Turso
+            // 2. Pull latest event statuses first so processed CREATE_PLAYLIST rows allow pruning mobile_* placeholders
             try await TursoSyncService.shared.pullEventStatuses()
+
+            // 3. Pull fresh collection from Turso
+            _ = try await TursoSyncService.shared.pullLatestCollection()
 
             // 4. Reload UI state from local database
             loadFromCache()

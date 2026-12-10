@@ -5,3 +5,4 @@ Xcode project container directory for the `RekordboxCompanion` iOS companion app
 
 ## Subdirectories & Boundaries
 - `RekordboxCompanion`: [RekordboxCompanion](./RekordboxCompanion/README.md) - Root `@main` SwiftUI app module (`RekordboxCompanionApp`) and its `Config`, `Models`, `Services`, and `Views` subsystems (`TursoConfig` `UserDefaults` configuration, Rekordbox domain models, `LocalDatabase` SQLite cache + `TursoSyncService` HTTP pipeline sync + `AppState`, and SwiftUI views).
+- `Tests`: Standalone Swift SQLite unit test runner (`Tests/LocalDatabaseSyncTests.swift`) verifying `LocalDatabase` transactional replace/pruning and `TursoSyncService.applyPulledSnapshot(results:to:)` outside the `RekordboxCompanion` Xcode app target.
