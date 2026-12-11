@@ -28,7 +28,11 @@ DIST_DIR = PROJECT_ROOT / "dist"
 
 try:
     from scripts.changelog import (
+        CommitInfo,
+        get_commits_for_range,
         get_desktop_tags,
+        is_ios_commit,
+        is_noise_commit,
         rotate_changelog,
         run_git,
     )
@@ -36,7 +40,11 @@ except ImportError:
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
     from scripts.changelog import (
+        CommitInfo,
+        get_commits_for_range,
         get_desktop_tags,
+        is_ios_commit,
+        is_noise_commit,
         rotate_changelog,
         run_git,
     )
@@ -388,6 +396,82 @@ def bump_semver(current: str, bump_type: str) -> str:
         raise ValueError(f"Unknown bump type: {bump_type}")
 
 
+class BumpCalculation(NamedTuple):
+    bump_type: str
+    base_tag: str
+    triggering_commits: list[CommitInfo]
+    analyzed_count: int
+
+
+def infer_bump_from_commits(current_version: str, cwd: Path = PROJECT_ROOT) -> BumpCalculation:
+    """
+    Infer SemVer bump type ('major', 'minor', 'patch') from desktop commits
+    since the latest v* tag, filtering out noise and iOS-only commits.
+    """
+    curr_major, _, _ = validate_semver(current_version)
+    tags = get_desktop_tags(cwd=cwd)
+    if not tags:
+        raise ValueError(
+            "No desktop tags (v*) found in repository; cannot auto-calculate SemVer bump. "
+            "Pass an explicit override (e.g., set X.Y.Z --release)."
+        )
+
+    base_tag = tags[-1]
+    commit_range = f"{base_tag}..HEAD"
+    raw_commits = get_commits_for_range(commit_range, cwd=cwd)
+    desktop_commits = [
+        c for c in raw_commits if not is_noise_commit(c) and not is_ios_commit(c)
+    ]
+
+    breaking_commits = [c for c in desktop_commits if c.is_breaking]
+    if breaking_commits:
+        bump_type = "minor" if curr_major == 0 else "major"
+        return BumpCalculation(
+            bump_type=bump_type,
+            base_tag=base_tag,
+            triggering_commits=breaking_commits,
+            analyzed_count=len(desktop_commits),
+        )
+
+    feat_commits = [c for c in desktop_commits if c.commit_type == "feat"]
+    if feat_commits:
+        return BumpCalculation(
+            bump_type="minor",
+            base_tag=base_tag,
+            triggering_commits=feat_commits,
+            analyzed_count=len(desktop_commits),
+        )
+
+    patch_commits = [
+        c for c in desktop_commits if c.commit_type in ("fix", "perf", "refactor")
+    ]
+    if patch_commits:
+        return BumpCalculation(
+            bump_type="patch",
+            base_tag=base_tag,
+            triggering_commits=patch_commits,
+            analyzed_count=len(desktop_commits),
+        )
+
+    raise ValueError(
+        f"No releasable desktop commits found in {commit_range} "
+        f"(analyzed {len(desktop_commits)} non-iOS commit(s)). "
+        "Pass an explicit override (e.g., patch --release) to force a release."
+    )
+
+
+def _format_auto_bump_lines(bump_calc: BumpCalculation, indent: str = "   ") -> list[str]:
+    """Format human-readable lines describing inferred SemVer bump and triggering commits."""
+    lines = [
+        f"{indent}• Auto-Bump: {bump_calc.bump_type} (from {bump_calc.base_tag}..HEAD) — "
+        f"{bump_calc.analyzed_count} desktop commit(s) analyzed",
+        f"{indent}• Triggering commits:",
+    ]
+    for commit in bump_calc.triggering_commits:
+        lines.append(f"{indent}    - {commit.message}")
+    return lines
+
+
 def update_pyproject(new_version: str, dry_run: bool = False) -> None:
     """Update version in pyproject.toml."""
     content = PYPROJECT_PATH.read_text(encoding="utf-8")
@@ -573,7 +657,7 @@ def confirm_release_prompt(summary: str) -> bool:
 
 
 def run_release_pipeline(
-    action: str,
+    action: str | None = None,
     target_version: str | None = None,
     yes: bool = False,
     draft: bool = False,
@@ -587,9 +671,9 @@ def run_release_pipeline(
     """
     Execute the 7-step safe desktop release pipeline.
     """
-    if action not in ("patch", "minor", "major", "set"):
+    if action not in (None, "auto", "patch", "minor", "major", "set"):
         raise ValueError(
-            f"Action must be one of 'patch', 'minor', 'major', or 'set' when using --release (got '{action}')."
+            f"Action must be one of 'patch', 'minor', 'major', 'set', or omitted for auto-calculation when using --release (got '{action}')."
         )
 
     if not pyproject_path.exists():
@@ -598,7 +682,11 @@ def run_release_pipeline(
     content = pyproject_path.read_text(encoding="utf-8")
     curr_version = get_current_version(content)
 
-    if action in ("patch", "minor", "major"):
+    bump_calc: BumpCalculation | None = None
+    if action in (None, "auto"):
+        bump_calc = infer_bump_from_commits(curr_version, cwd=cwd)
+        new_version = bump_semver(curr_version, bump_calc.bump_type)
+    elif action in ("patch", "minor", "major"):
         new_version = bump_semver(curr_version, action)
     else:  # set
         if not target_version:
@@ -607,7 +695,15 @@ def run_release_pipeline(
         new_version = target_version
 
     print("🚀 Rekordbox Collection Manager Desktop Release Automation:")
-    print(f"   Version: {curr_version} -> {new_version}")
+    if bump_calc is not None:
+        print(
+            f"   Version: {curr_version} -> {new_version} "
+            f"(auto: {bump_calc.bump_type} from {bump_calc.base_tag}..HEAD)"
+        )
+        for line in _format_auto_bump_lines(bump_calc):
+            print(line)
+    else:
+        print(f"   Version: {curr_version} -> {new_version}")
 
     # Step 1: Pre-flight Verification
     print("🔍 Running pre-flight verification...")
@@ -643,6 +739,10 @@ def run_release_pipeline(
 
         print("\n--- [dry-run] Release Preview ---")
         print(f"Target Version: v{new_version}")
+        if bump_calc is not None:
+            print(f"Bump Source:    {bump_calc.bump_type} (from {bump_calc.base_tag}..HEAD)")
+            for commit in bump_calc.triggering_commits:
+                print(f"  - {commit.message}")
         print(f"Archive:        {artifact.zip_path.name} ({artifact.zip_size})")
         print(f"Checksum:       {artifact.sha256}")
         print(f"\n--- [dry-run] Release Notes Preview ---\n{release_notes}")
@@ -678,9 +778,14 @@ def run_release_pipeline(
             dry_run=False,
         )
 
+        auto_bump_block = ""
+        if bump_calc is not None:
+            auto_bump_block = "\n" + "\n".join(_format_auto_bump_lines(bump_calc))
+
         summary = (
             f"\n🚀 Ready to publish release:\n"
-            f"   • Version:  {curr_version} -> {new_version}\n"
+            f"   • Version:  {curr_version} -> {new_version}"
+            f"{auto_bump_block}\n"
             f"   • Archive:  {artifact.zip_path.name} ({artifact.zip_size})\n"
             f"   • Checksum: {artifact.sha256}\n"
             f"\n--- Release Notes Preview ({new_version}) ---\n"
