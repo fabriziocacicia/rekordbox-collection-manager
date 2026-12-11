@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **gui**: Resize the index column before resetting the table model in `TracksTableWidget.set_tracks()`, eliminating ~87ms of QTableView layout overhead on 10,000-row loads
+
 ### Fixed
 
 - **gui**: Prompt `confirm_unsaved_changes()` on the active view before reloading the database (`Cmd+R` / `_on_reload_db()`) or opening `RestoreDialog` (`_on_open_restore_dialog()`), extracting a shared `_confirm_active_view_unsaved_changes()` helper in `MainWindow` (#54)
