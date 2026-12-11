@@ -22,6 +22,34 @@ for arg in "$@"; do
     esac
 done
 
+check_binary_leaks() {
+    local target="$1"
+    local self_id=""
+    self_id="$(otool -D "$target" 2>/dev/null | tail -n +2 | tr -d '[:space:]' || true)"
+
+    local deps
+    deps="$(otool -L "$target" | tail -n +2 | sed -E 's/^[[:space:]]+//; s/ \(compatibility version.*$//')"
+
+    local leaked=""
+    while IFS= read -r dep; do
+        [ -z "$dep" ] && continue
+        if [ -n "$self_id" ] && [ "$dep" = "$self_id" ]; then
+            continue
+        fi
+        case "$dep" in
+            */.venv/*|/Users/*|/opt/homebrew/*|/usr/local/*)
+                leaked+=$'\n'"   • $target -> $dep"
+                ;;
+        esac
+    done <<< "$deps"
+
+    if [ -n "$leaked" ]; then
+        printf '%s' "$leaked"
+        return 1
+    fi
+    return 0
+}
+
 echo "🔨 Building standalone macOS App Bundle for Rekordbox Collection Manager..."
 
 # 1. Generate icon.icns if needed
@@ -65,13 +93,42 @@ if [ ! -d "$APP_DIR" ]; then
     exit 1
 fi
 
-# 4. Ad-hoc Code Sign App Bundle
+# 4. Ad-hoc Code Sign & Verify App Bundle
 echo "🔏 Code signing app bundle..."
-codesign --force --deep -s - "$APP_DIR" > /dev/null 2>&1 || true
+codesign --force --deep -s - "$APP_DIR"
+echo "🔍 Verifying bundle code signature..."
+codesign --verify --deep --strict "$APP_DIR"
+
+# 5. Check for Local Dependency Leaks via otool -L
+echo "🔬 Checking Mach-O binaries for local dependency leaks..."
+MAIN_BIN="$APP_DIR/Contents/MacOS/Rekordbox Collection Manager"
+if [ ! -f "$MAIN_BIN" ]; then
+    echo "❌ Error: Main executable not found at $MAIN_BIN" >&2
+    exit 1
+fi
+
+ALL_LEAKS=""
+if ! leak_out="$(check_binary_leaks "$MAIN_BIN")"; then
+    ALL_LEAKS+="$leak_out"
+fi
+
+FRAMEWORKS_DIR="$APP_DIR/Contents/Frameworks"
+if [ -d "$FRAMEWORKS_DIR" ]; then
+    while IFS= read -r -d '' lib; do
+        if ! leak_out="$(check_binary_leaks "$lib")"; then
+            ALL_LEAKS+="$leak_out"
+        fi
+    done < <(find "$FRAMEWORKS_DIR" -type f \( -name "*.dylib" -o -name "*.so" \) -print0)
+fi
+
+if [ -n "$ALL_LEAKS" ]; then
+    echo "❌ Error: Detected local dependency leak(s) in standalone bundle:${ALL_LEAKS}" >&2
+    exit 1
+fi
 
 APP_SIZE=$(du -sh "$APP_DIR" | cut -f1)
 
-# 5. Package Distributable Zip Archive (Optional)
+# 6. Package Distributable Zip Archive (Optional)
 if [ "$PACKAGE_ZIP" = true ]; then
     ZIP_NAME="Rekordbox-Collection-Manager-v${APP_VERSION}-macOS-arm64.zip"
     ZIP_PATH="$PROJECT_ROOT/dist/$ZIP_NAME"
