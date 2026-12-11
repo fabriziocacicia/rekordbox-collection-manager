@@ -58,7 +58,7 @@ flowchart TD
 - **Rekordbox Local Databases**: Reads and mutates SQLCipher/SQLite `master.db` (`~/Library/Pioneer/rekordbox/`) across `djmdContent`, `djmdPlaylist`, `djmdSongPlaylist`, `djmdMyTag`, `djmdSongMyTag`, `djmdHistory`, `djmdSongHistory`, `djmdCue`, `djmdArtist`/`djmdAlbum`/`djmdGenre`/`djmdLabel`, and `agentRegistry` (`[src/rekordbox_collection_manager/utils.py:open_database]`). Enforces `master.db`-only operation and explicitly rejects `exportLibrary.db` / OneLibrary databases (`UnsupportedDatabaseError`).
 - **Turso Cloud Database (`libSQL`)**: Executes HTTPS `POST` requests against `{url}/v2/pipeline` from macOS (`[src/rekordbox_collection_manager/turso_sync.py:TursoHttpClient]`, managing 7 tables and 9 indexes) and iOS (`[ios/RekordboxCompanion/RekordboxCompanion/Services/TursoSyncService.swift:TursoSyncService.executePipeline(requests:)]`), reading credentials from `.env`/environment on macOS and `[ios/RekordboxCompanion/RekordboxCompanion/Config/TursoConfig.swift:TursoConfig]`/`UserDefaults.standard` on iOS.
 - **iOS Local Persistence**: Creates and mutates SQLite `rekordbox_companion.db` across 9 tables and 3 indexes in `.documentDirectory` (`[ios/RekordboxCompanion/RekordboxCompanion/Services/LocalDatabase.swift:openDatabase(at:)]`) alongside `UserDefaults.standard` keys `"turso_database_url"` and `"turso_auth_token"`.
-- **macOS Filesystem, Backups, Artwork & OS Integrations**: Creates/restores backup trees under `~/Music/rekordbox/Backups/`, removes stale `-wal`/`-shm` files on restore, moves/renames/Finder-trashes audio files (`osascript`), writes `PIONEER/Artwork` JPEGs and `~/.cache/rekordbox-collection-manager/artwork_cache`, persists `~/.config/rekordbox-collection-manager/sync_state.json`, writes `.m3u8`/XML exports, manages the `launchd` service (`~/Library/LaunchAgents/...` via `launchctl`), compiles/signs `dist/Rekordbox Collection Manager.app`, and mutates `pyproject.toml`/`uv.lock`/`project.pbxproj` plus git commits/tags when release scripts are run with `--commit`/`--tag`.
+- **macOS Filesystem, Backups, Artwork & OS Integrations**: Creates/restores backup trees under `~/Music/rekordbox/Backups/`, removes stale `-wal`/`-shm` files on restore, moves/renames/Finder-trashes audio files (`osascript`), writes `PIONEER/Artwork` JPEGs and `~/.cache/rekordbox-collection-manager/artwork_cache`, persists `~/.config/rekordbox-collection-manager/sync_state.json`, writes `.m3u8`/XML exports, manages the `launchd` service (`~/Library/LaunchAgents/...` via `launchctl`), compiles/signs `dist/Rekordbox Collection Manager.app`, and mutates `pyproject.toml`/`uv.lock` via `desktop_version.py --release` or `project.pbxproj` plus git commits/tags via `ios_version.py --commit`/`--tag`.
 
 ## System Verification
 - Run: `uv run pytest -n auto` (or `uv run pytest` sequentially) and `uv run python scripts/changelog.py --check`
@@ -181,44 +181,35 @@ uv run rekordbox-manager -d /path/to/backup/master.db
 
 The desktop application follows **Semantic Versioning** (`MAJOR.MINOR.PATCH`) stored in [`pyproject.toml`](pyproject.toml) and synchronized with [`uv.lock`](uv.lock).
 
-A dedicated CLI script at [`scripts/desktop_version.py`](scripts/desktop_version.py) manages version bumps, syncs the lockfile, and automates Git commits and tags:
+A dedicated CLI script at [`scripts/desktop_version.py`](scripts/desktop_version.py) inspects the current desktop version (read-only) and orchestrates the automated 7-step release pipeline (`--release`), automatically calculating the SemVer bump from conventional desktop commits since the latest `v*` tag (with explicit override support):
 
 ```bash
-# Check current desktop version
+# Check current desktop version (read-only)
 ./scripts/desktop_version.py
 # 💻 Rekordbox Collection Manager Desktop:
 #    Version (SemVer): 0.9.0
 
-# Bump PATCH: 0.9.0 -> 0.9.1
-./scripts/desktop_version.py patch
+# Automated 7-step desktop release pipeline with auto-calculated SemVer bump
+# (pre-flights -> build .app/.zip -> changelog -> preview prompt -> push & GitHub release)
+./scripts/desktop_version.py --release
 
-# Bump MINOR: 0.9.0 -> 0.10.0
-./scripts/desktop_version.py minor
+# Preview auto-calculated release pipeline without mutations or network calls
+./scripts/desktop_version.py --release --dry-run
 
-# Bump MAJOR: 0.9.0 -> 1.0.0
-./scripts/desktop_version.py major
+# One-shot unattended auto-calculated release without prompt
+./scripts/desktop_version.py --release -y
 
-# Set an explicit SemVer version
-./scripts/desktop_version.py set 1.0.0
+# Stage auto-calculated release as private draft on GitHub
+./scripts/desktop_version.py --release --draft
 
-# Preview changes without modifying project files
-./scripts/desktop_version.py patch --dry-run
-
-# Bump version, sync uv.lock, auto-commit to git, and create annotated tag 'v0.9.1'
-./scripts/desktop_version.py patch --commit --tag
-
-# Automated 7-step desktop release pipeline (pre-flights -> build .app/.zip -> changelog -> preview prompt -> push & GitHub release)
+# Explicit SemVer overrides (skip auto-calculation)
 ./scripts/desktop_version.py patch --release
-
-# One-shot unattended release without prompt
 ./scripts/desktop_version.py minor --release -y
-
-# Publish staged release as private draft on GitHub
-./scripts/desktop_version.py patch --release --draft
-
-# Preview release pipeline without mutations or network calls
-./scripts/desktop_version.py patch --release --dry-run
+./scripts/desktop_version.py major --release
+./scripts/desktop_version.py set 1.0.0 --release
 ```
+
+When no explicit action is passed to `--release`, `scripts/desktop_version.py` inspects desktop commits in `<latest_v_tag>..HEAD` (filtering out merge/version-bump noise and `ios/`-only commits via `scripts/changelog.py`) using this precedence: breaking changes (`type!:` or `BREAKING CHANGE:` / `BREAKING-CHANGE:` footer) → `minor` while on `0.x.y` and `major` from `1.x.y` onward; `feat` → `minor`; `fix` / `perf` / `refactor` → `patch`. Maintenance-only commits (`chore`, `docs`, `ci`, `build`, `test`, `style`) or zero desktop commits fail cleanly and require an explicit override (e.g., `patch --release`).
 
 ### Changelog Management
 

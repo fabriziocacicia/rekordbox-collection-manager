@@ -14,9 +14,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from scripts.changelog import parse_commit_line
 from scripts.desktop_version import (
     REQUIRED_TOOLS,
     BuildArtifactInfo,
+    BumpCalculation,
     build_and_package_app,
     check_git_branch,
     check_git_clean,
@@ -31,6 +33,8 @@ from scripts.desktop_version import (
     extract_unreleased_notes,
     get_expected_zip_path,
     get_git_checkpoint,
+    infer_bump_from_commits,
+    main,
     publish_git_push,
     publish_github_release,
     rollback_to_checkpoint,
@@ -818,5 +822,334 @@ def test_run_release_pipeline_commit_tag_failure_rolls_back(tmp_path):
             )
 
         mock_rollback.assert_called_once_with("checkpoint_sha", tag_name="v0.20.1", cwd=PROJECT_ROOT)
+
+
+def test_infer_bump_breaking_pre_1_0_returns_minor():
+    commits = [
+        parse_commit_line("sha1", "2026-12-11", "Dev", "fix(gui): clamp width", ["src/gui.py"]),
+        parse_commit_line("sha2", "2026-12-11", "Dev", "feat!: drop legacy format", ["src/core.py"]),
+    ]
+    with patch("scripts.desktop_version.get_desktop_tags", return_value=["v0.24.3", "v0.24.4"]), \
+         patch("scripts.desktop_version.get_commits_for_range", return_value=commits) as mock_range:
+        result = infer_bump_from_commits("0.24.4")
+
+    mock_range.assert_called_once_with("v0.24.4..HEAD", cwd=PROJECT_ROOT)
+    assert result.bump_type == "minor"
+    assert result.base_tag == "v0.24.4"
+    assert result.analyzed_count == 2
+    assert [c.sha for c in result.triggering_commits] == ["sha2"]
+
+
+def test_infer_bump_breaking_body_post_1_0_returns_major():
+    commits = [
+        parse_commit_line("sha1", "2026-12-11", "Dev", "feat(gui): add chart", ["src/gui.py"]),
+        parse_commit_line(
+            "sha2",
+            "2026-12-11",
+            "Dev",
+            "refactor(api): rename hook",
+            ["src/api.py"],
+            body="BREAKING CHANGE: old hook removed",
+        ),
+    ]
+    with patch("scripts.desktop_version.get_desktop_tags", return_value=["v1.2.3"]), \
+         patch("scripts.desktop_version.get_commits_for_range", return_value=commits):
+        result = infer_bump_from_commits("1.2.3")
+
+    assert result.bump_type == "major"
+    assert result.base_tag == "v1.2.3"
+    assert [c.sha for c in result.triggering_commits] == ["sha2"]
+
+
+def test_infer_bump_feat_returns_minor():
+    commits = [
+        parse_commit_line("sha1", "2026-12-11", "Dev", "fix(db): clamp value", ["src/db.py"]),
+        parse_commit_line("sha2", "2026-12-11", "Dev", "feat(gui): add dark widget", ["src/gui.py"]),
+    ]
+    with patch("scripts.desktop_version.get_desktop_tags", return_value=["v0.24.4"]), \
+         patch("scripts.desktop_version.get_commits_for_range", return_value=commits):
+        result = infer_bump_from_commits("0.24.4")
+
+    assert result.bump_type == "minor"
+    assert [c.sha for c in result.triggering_commits] == ["sha2"]
+
+
+@pytest.mark.parametrize("commit_type", ["fix", "perf", "refactor"])
+def test_infer_bump_fix_perf_refactor_returns_patch(commit_type):
+    commits = [
+        parse_commit_line("sha1", "2026-12-11", "Dev", f"{commit_type}(core): optimize flow", ["src/core.py"]),
+    ]
+    with patch("scripts.desktop_version.get_desktop_tags", return_value=["v0.24.4"]), \
+         patch("scripts.desktop_version.get_commits_for_range", return_value=commits):
+        result = infer_bump_from_commits("0.24.4")
+
+    assert result.bump_type == "patch"
+    assert [c.sha for c in result.triggering_commits] == ["sha1"]
+
+
+def test_infer_bump_ignores_ios_and_noise_commits():
+    commits = [
+        parse_commit_line("sha1", "2026-12-11", "Dev", "feat(ios): mobile screen", ["ios/App.swift"]),
+        parse_commit_line("sha2", "2026-12-11", "Dev", "Merge pull request #99 from branch", ["src/gui.py"]),
+        parse_commit_line("sha3", "2026-12-11", "Dev", "chore(desktop): bump version to 0.24.4", ["pyproject.toml"]),
+        parse_commit_line("sha4", "2026-12-11", "Dev", "fix(gui): fix crash", ["src/gui.py"]),
+    ]
+    with patch("scripts.desktop_version.get_desktop_tags", return_value=["v0.24.4"]), \
+         patch("scripts.desktop_version.get_commits_for_range", return_value=commits):
+        result = infer_bump_from_commits("0.24.4")
+
+    assert result.bump_type == "patch"
+    assert result.analyzed_count == 1
+    assert [c.sha for c in result.triggering_commits] == ["sha4"]
+
+
+def test_infer_bump_maintenance_only_or_empty_raises():
+    maintenance_commits = [
+        parse_commit_line("sha1", "2026-12-11", "Dev", "chore: tidy scripts", ["scripts/a.py"]),
+        parse_commit_line("sha2", "2026-12-11", "Dev", "docs: update readme", ["README.md"]),
+        parse_commit_line("sha3", "2026-12-11", "Dev", "ci: tweak runner", [".github/workflows/ci.yml"]),
+        parse_commit_line("sha4", "2026-12-11", "Dev", "build: update spec", ["pyproject.toml"]),
+        parse_commit_line("sha5", "2026-12-11", "Dev", "test: add unit test", ["tests/test_a.py"]),
+        parse_commit_line("sha6", "2026-12-11", "Dev", "style: format code", ["src/a.py"]),
+        parse_commit_line("sha7", "2026-12-11", "Dev", "misc unformatted note", ["README.md"]),
+    ]
+    with patch("scripts.desktop_version.get_desktop_tags", return_value=["v0.24.4"]), \
+         patch("scripts.desktop_version.get_commits_for_range", return_value=maintenance_commits):
+        with pytest.raises(ValueError, match=r"v0\.24\.4\.\.HEAD.*patch --release"):
+            infer_bump_from_commits("0.24.4")
+
+    ios_only = [
+        parse_commit_line("sha8", "2026-12-11", "Dev", "feat(ios): new view", ["ios/View.swift"]),
+    ]
+    with patch("scripts.desktop_version.get_desktop_tags", return_value=["v0.24.4"]), \
+         patch("scripts.desktop_version.get_commits_for_range", return_value=ios_only):
+        with pytest.raises(ValueError, match=r"v0\.24\.4\.\.HEAD.*patch --release"):
+            infer_bump_from_commits("0.24.4")
+
+
+def test_infer_bump_no_desktop_tags_raises():
+    with patch("scripts.desktop_version.get_desktop_tags", return_value=[]):
+        with pytest.raises(ValueError, match=r"desktop tags.*set "):
+            infer_bump_from_commits("0.1.0")
+
+
+def test_run_release_pipeline_auto_dry_run_displays_bump_and_commits(tmp_path, capsys):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('version = "0.20.0"\n')
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text("# Changelog\n\n## [Unreleased]\n\n- Ready\n\n## [0.20.0] - 2026-11-18\n")
+
+    calc = BumpCalculation(
+        bump_type="minor",
+        base_tag="v0.20.0",
+        triggering_commits=[
+            parse_commit_line("sha1", "2026-12-11", "Dev", "feat(gui): add dark widget", ["src/gui.py"]),
+        ],
+        analyzed_count=2,
+    )
+
+    with patch("scripts.desktop_version.infer_bump_from_commits", return_value=calc) as mock_infer, \
+         patch("scripts.desktop_version.check_preflight_conditions", return_value=[]), \
+         patch("scripts.desktop_version.build_and_package_app") as mock_build:
+        mock_build.return_value = BuildArtifactInfo(
+            app_path=tmp_path / "app",
+            zip_path=tmp_path / "app.zip",
+            zip_size="[dry-run]",
+            sha256="[dry-run-sha256]",
+        )
+
+        run_release_pipeline(
+            action=None,
+            pyproject_path=pyproject,
+            changelog_path=changelog,
+            dist_dir=tmp_path,
+            dry_run=True,
+        )
+
+    mock_infer.assert_called_once_with("0.20.0", cwd=PROJECT_ROOT)
+    out = capsys.readouterr().out
+    assert "0.20.0 -> 0.21.0" in out
+    assert "v0.20.0..HEAD" in out
+    assert "minor" in out
+    assert "feat(gui): add dark widget" in out
+    assert 'version = "0.20.0"' in pyproject.read_text()
+
+
+def test_run_release_pipeline_auto_confirmation_summary_includes_triggering_commits(tmp_path):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('version = "0.20.0"\n')
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text("# Changelog\n\n## [Unreleased]\n\n- Ready\n\n## [0.20.0] - 2026-11-18\n")
+
+    calc = BumpCalculation(
+        bump_type="patch",
+        base_tag="v0.20.0",
+        triggering_commits=[
+            parse_commit_line("sha1", "2026-12-11", "Dev", "fix(gui): prompt unsaved", ["src/gui.py"]),
+        ],
+        analyzed_count=1,
+    )
+    captured_summaries = []
+
+    def capture_confirm(summary: str) -> bool:
+        captured_summaries.append(summary)
+        return True
+
+    with patch("scripts.desktop_version.infer_bump_from_commits", return_value=calc), \
+         patch("scripts.desktop_version.check_preflight_conditions", return_value=[]), \
+         patch("scripts.desktop_version.get_git_checkpoint", return_value="checkpoint_sha"), \
+         patch("scripts.desktop_version.update_pyproject"), \
+         patch("scripts.desktop_version.update_uv_lock", return_value=True), \
+         patch("scripts.desktop_version.sync_changelog_for_release", return_value=(True, "Notes")), \
+         patch("scripts.desktop_version.build_and_package_app") as mock_build, \
+         patch("sys.stdin.isatty", return_value=True), \
+         patch("scripts.desktop_version.confirm_release_prompt", side_effect=capture_confirm), \
+         patch("scripts.desktop_version.git_commit_and_tag"), \
+         patch("scripts.desktop_version.publish_git_push"), \
+         patch("scripts.desktop_version.publish_github_release", return_value="https://github.com/release/v0.20.1"), \
+         patch("scripts.desktop_version.cleanup_release_artifacts"):
+        mock_build.return_value = BuildArtifactInfo(
+            app_path=tmp_path / "app",
+            zip_path=tmp_path / "app.zip",
+            zip_size="10 MB",
+            sha256="sha256_dummy",
+        )
+
+        run_release_pipeline(
+            action=None,
+            yes=False,
+            pyproject_path=pyproject,
+            changelog_path=changelog,
+            dist_dir=tmp_path,
+            dry_run=False,
+        )
+
+    assert len(captured_summaries) == 1
+    assert "Auto-Bump: patch (from v0.20.0..HEAD)" in captured_summaries[0]
+    assert "fix(gui): prompt unsaved" in captured_summaries[0]
+
+
+def test_run_release_pipeline_explicit_override_skips_infer(tmp_path):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('version = "0.20.0"\n')
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text("# Changelog\n\n## [Unreleased]\n\n- Ready\n\n## [0.20.0] - 2026-11-18\n")
+
+    with patch("scripts.desktop_version.infer_bump_from_commits") as mock_infer, \
+         patch("scripts.desktop_version.check_preflight_conditions", return_value=[]), \
+         patch("scripts.desktop_version.build_and_package_app") as mock_build:
+        mock_build.return_value = BuildArtifactInfo(
+            app_path=tmp_path / "app",
+            zip_path=tmp_path / "app.zip",
+            zip_size="[dry-run]",
+            sha256="[dry-run-sha256]",
+        )
+
+        run_release_pipeline(
+            action="minor",
+            pyproject_path=pyproject,
+            changelog_path=changelog,
+            dist_dir=tmp_path,
+            dry_run=True,
+        )
+
+    mock_infer.assert_not_called()
+
+
+@pytest.mark.parametrize("argv", [[], ["current"], ["show"]])
+def test_main_inspection_modes_print_current_version(tmp_path, capsys, argv):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('version = "0.24.4"\n')
+
+    with patch("scripts.desktop_version.PYPROJECT_PATH", pyproject), \
+         patch("scripts.desktop_version.run_release_pipeline") as mock_pipeline:
+        main(argv)
+
+    mock_pipeline.assert_not_called()
+    out = capsys.readouterr().out
+    assert "0.24.4" in out
+
+
+def test_main_release_without_action_triggers_auto_pipeline():
+    with patch("scripts.desktop_version.run_release_pipeline") as mock_pipeline:
+        main(["--release", "--dry-run"])
+
+    mock_pipeline.assert_called_once_with(
+        action=None,
+        target_version=None,
+        yes=False,
+        draft=False,
+        dry_run=True,
+    )
+
+
+def test_main_release_with_explicit_overrides():
+    with patch("scripts.desktop_version.run_release_pipeline") as mock_pipeline:
+        main(["minor", "--release", "-y", "--draft"])
+        mock_pipeline.assert_called_once_with(
+            action="minor",
+            target_version=None,
+            yes=True,
+            draft=True,
+            dry_run=False,
+        )
+
+    with patch("scripts.desktop_version.run_release_pipeline") as mock_pipeline:
+        main(["set", "1.0.0", "--release"])
+        mock_pipeline.assert_called_once_with(
+            action="set",
+            target_version="1.0.0",
+            yes=False,
+            draft=False,
+            dry_run=False,
+        )
+
+
+@pytest.mark.parametrize("argv", [["current", "--release"], ["show", "--release"]])
+def test_main_rejects_current_or_show_with_release(capsys, argv):
+    with pytest.raises(SystemExit) as exc_info:
+        main(argv)
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "--release" in err
+
+
+@pytest.mark.parametrize("argv", [["patch"], ["minor"], ["major"], ["set", "1.0.0"]])
+def test_main_rejects_standalone_bump_actions_without_release(capsys, argv):
+    with pytest.raises(SystemExit) as exc_info:
+        main(argv)
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "--release" in err
+    assert "--dry-run" in err
+
+
+@pytest.mark.parametrize("argv", [["-y"], ["--yes"], ["--draft"], ["--dry-run"]])
+def test_main_rejects_release_only_flags_without_release(capsys, argv):
+    with pytest.raises(SystemExit) as exc_info:
+        main(argv)
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "--release" in err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--commit"],
+        ["--tag"],
+        ["--no-uv-lock"],
+        ["--no-changelog"],
+        ["patch", "--commit", "--tag"],
+    ],
+)
+def test_main_rejects_removed_standalone_flags(argv):
+    with pytest.raises(SystemExit) as exc_info:
+        main(argv)
+
+    assert exc_info.value.code == 2
 
 

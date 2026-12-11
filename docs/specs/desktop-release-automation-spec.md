@@ -37,14 +37,14 @@
 Automate the full desktop release process into a single, transactional CLI command that eliminates manual release toil while maintaining strict safety gates.
 
 ### Acceptance Criteria
-- [ ] `scripts/desktop_version.py <patch|minor|major|set <ver>> --release` runs the full 7-step pipeline end-to-end.
-- [ ] `-y` / `--yes` flag allows non-interactive, unattended one-shot release execution.
-- [ ] Interactive mode prompts for confirmation before remote push/publish, displaying a release preview.
-- [ ] `--draft` creates the GitHub release in draft status instead of public.
-- [ ] `--dry-run` previews version calculations, changelog changes, and GitHub release notes without modifying files, compiling, or executing network calls.
-- [ ] If local build or packaging fails, zero remote git state (commits/tags) is created.
-- [ ] Existing standalone flags (`--commit`, `--tag`, `--no-uv-lock`, `--no-changelog`, `--dry-run`) continue to operate without regression.
-- [ ] Comprehensive unit and integration tests added in `tests/test_desktop_release.py`.
+- [x] `scripts/desktop_version.py --release` runs the full 7-step pipeline end-to-end, automatically calculating the SemVer bump from desktop commits since the latest `v*` tag when `action` is omitted (and honoring explicit `patch|minor|major|set <ver>` overrides).
+- [x] `-y` / `--yes` flag allows non-interactive, unattended one-shot release execution.
+- [x] Interactive mode prompts for confirmation before remote push/publish, displaying a release preview (including auto-bump source and triggering commits when inferred).
+- [x] `--draft` creates the GitHub release in draft status instead of public.
+- [x] `--dry-run` previews version calculations, changelog changes, and GitHub release notes without modifying files, compiling, or executing network calls.
+- [x] If local build or packaging fails, zero remote git state (commits/tags) is created.
+- [x] Read-only inspection (`desktop_version.py`, `current`, `show`) operates without mutations; obsolete standalone mutation flags (`--commit`, `--tag`, `--no-uv-lock`, `--no-changelog`) and standalone bumps without `--release` are removed per [SPEC-desktop-release-auto-semver.md](SPEC-desktop-release-auto-semver.md) (#62).
+- [x] Comprehensive unit and integration tests added in `tests/test_desktop_release.py` and `tests/test_changelog.py`.
 
 ---
 
@@ -55,20 +55,20 @@ scripts/desktop_version.py [action] [version] [flags]
 ```
 
 ### Positional Arguments
-* `action`: One of `current`, `show`, `patch`, `minor`, `major`, `set`. When `--release` is passed, action must be one of `patch`, `minor`, `major`, or `set`.
+* `action`: Optional. Without `--release`, only `None`, `current`, or `show` are accepted (read-only version inspection). With `--release`, omitting `action` triggers automatic SemVer bump calculation from `<latest_v_tag>..HEAD`, while `patch`, `minor`, `major`, or `set` act as explicit overrides (`current` and `show` are rejected).
 * `version`: Explicit SemVer string required only when action is `set` (e.g. `scripts/desktop_version.py set 0.21.0 --release`).
 
+### Auto-SemVer Precedence (when `action` is omitted with `--release`)
+* **Breaking change** (`type!:` / `type(scope)!:` subject or `BREAKING CHANGE:` / `BREAKING-CHANGE:` body/footer): `minor` when `current_major == 0`, `major` when `current_major >= 1`.
+* **Feature** (`feat`): `minor`.
+* **Patch-worthy** (`fix`, `perf`, `refactor`): `patch`.
+* **Maintenance-only or empty** (`chore`, `docs`, `ci`, `build`, `test`, `style`, non-conventional, iOS-only, or noise/merge commits): fails cleanly and instructs the user to pass an explicit override (e.g., `patch --release`).
+
 ### Release Flags
-* `--release`: Orchestrates the complete 7-step automated release pipeline.
+* `--release`: Orchestrates the complete 7-step automated release pipeline. Required for any version mutation.
 * `-y`, `--yes`: Non-interactive one-shot mode. Bypasses the confirmation prompt before git push and GitHub release publishing.
 * `--draft`: Passes `--draft` to `gh release create`, staging the release on GitHub as a private draft.
 * `--dry-run`: Runs the pipeline in preview mode. Validates pre-flight conditions, calculates the new version, displays the changelog diff and GitHub release notes preview, and exits with code 0 without disk or network mutations.
-
-### Standard Flags (Preserved)
-* `--commit`: Standalone version bump git commit (without full release pipeline).
-* `--tag`: Standalone annotated git tag (without full release pipeline).
-* `--no-uv-lock`: Skip synchronizing `uv.lock`.
-* `--no-changelog`: Skip rotating `CHANGELOG.md`.
 
 ---
 
@@ -179,9 +179,10 @@ Validate preconditions before any disk mutation:
    - Verify compare link generation for the new release tag.
 4. **Dry-Run Tests**:
    - Verify `--dry-run` displays version, changelog diff, and release preview without writing files or calling subprocesses.
-5. **CLI Argument Parser Tests**:
-   - Verify `--release` requires an action (`patch`, `minor`, `major`, `set`).
-   - Verify `-y`, `--draft`, and `--dry-run` flag handling.
+5. **CLI & Auto-SemVer Tests**:
+   - Verify `--release` without an action triggers auto-SemVer calculation, while `patch|minor|major|set` act as explicit overrides.
+   - Verify precedence rules (`0.x.y` vs `>=1.x.y` breaking changes, `feat`, `fix`/`perf`/`refactor`, noise/iOS filtering, maintenance-only/empty errors, missing tags error).
+   - Verify `-y`, `--draft`, and `--dry-run` flag handling, rejection of `current|show --release`, rejection of mutation actions/flags without `--release`, and rejection of removed standalone flags (`--commit`, `--tag`, `--no-uv-lock`, `--no-changelog`).
 
 ---
 

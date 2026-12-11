@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Maintenance
 
+- **release**: Auto-calculate desktop SemVer bumps from conventional desktop commits since the latest `v*` tag in `scripts/desktop_version.py --release` (with subject `!` and body `BREAKING CHANGE:` detection in `scripts/changelog.py`, pre-1.0 breaking guard, and triggering-commit transparency), while removing obsolete standalone CLI flags (`--commit`, `--tag`, `--no-uv-lock`, `--no-changelog`) (#62)
 - **build**: Fail fast on ad-hoc code signing errors, verify signatures with `codesign --verify --deep --strict`, and check Mach-O binaries for local dependency leaks via `otool -L` in `scripts/build_app.sh` (#60)
 - **ci**: Add native `macos-latest` (`arm64`) GitHub Actions workflow (`.github/workflows/ci.yml`) running `scripts/changelog.py --check` and parallelized `uv run pytest -n auto` (`pytest-xdist`) with `uv` dependency caching on PRs and pushes to `main` (#46)
 

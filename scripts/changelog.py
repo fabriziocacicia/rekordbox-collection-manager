@@ -32,9 +32,11 @@ CATEGORIES_ORDER = [
 ]
 
 CONVENTIONAL_PATTERN = re.compile(
-    r"^(?P<type>feat|fix|refactor|perf|chore|docs|build|test|ci)(?:\((?P<scope>[^)]+)\))?!?:\s*(?P<desc>.+)$",
+    r"^(?P<type>feat|fix|refactor|perf|chore|docs|build|test|ci|style)(?:\((?P<scope>[^)]+)\))?(?P<breaking>!)?:\s*(?P<desc>.+)$",
     re.IGNORECASE,
 )
+
+BREAKING_BODY_PATTERN = re.compile(r"^BREAKING[ -]CHANGE:\s*", re.MULTILINE)
 
 CATEGORY_MAPPING: dict[str, str] = {
     "feat": "Added",
@@ -46,6 +48,7 @@ CATEGORY_MAPPING: dict[str, str] = {
     "build": "Maintenance",
     "test": "Maintenance",
     "ci": "Maintenance",
+    "style": "Maintenance",
 }
 
 NOISE_BUMP_PATTERN = re.compile(
@@ -68,19 +71,31 @@ class CommitInfo(NamedTuple):
     commit_type: str | None
     scope: str | None
     description: str
+    is_breaking: bool = False
 
 
-def parse_commit_line(sha: str, date: str, author: str, subject: str, files: list[str]) -> CommitInfo:
+def parse_commit_line(
+    sha: str,
+    date: str,
+    author: str,
+    subject: str,
+    files: list[str],
+    body: str = "",
+) -> CommitInfo:
     """Parse raw git commit data into structured CommitInfo."""
     match = CONVENTIONAL_PATTERN.match(subject.strip())
     if match:
         c_type = match.group("type").lower()
         scope = match.group("scope").strip() if match.group("scope") else None
         desc = match.group("desc").strip()
+        subject_breaking = bool(match.group("breaking"))
     else:
         c_type = None
         scope = None
         desc = subject.strip()
+        subject_breaking = False
+
+    body_breaking = bool(body and BREAKING_BODY_PATTERN.search(body))
 
     return CommitInfo(
         sha=sha,
@@ -91,6 +106,7 @@ def parse_commit_line(sha: str, date: str, author: str, subject: str, files: lis
         commit_type=c_type,
         scope=scope,
         description=desc,
+        is_breaking=subject_breaking or body_breaking,
     )
 
 
@@ -171,7 +187,7 @@ def get_commits_for_range(commit_range: str, cwd: Path = PROJECT_ROOT) -> list[C
     Fetch all commits in range with touched files.
     commit_range can be 'v0.1.0' (all commits up to tag) or 'v0.1.0..v0.2.0' or 'v0.20.0..HEAD'.
     """
-    format_str = "%x1e%H%x1f%cs%x1f%an%x1f%s"
+    format_str = "%x1e%H%x1f%cs%x1f%an%x1f%s%x1f%b%x1d"
     cmd = ["log", "--reverse", f"--format={format_str}", "--name-only", commit_range]
     output = run_git(cmd, cwd=cwd)
     if not output:
@@ -181,23 +197,28 @@ def get_commits_for_range(commit_range: str, cwd: Path = PROJECT_ROOT) -> list[C
     records = output.split("\x1e")
 
     for rec in records:
-        rec = rec.strip()
-        if not rec:
+        if not rec.strip():
             continue
 
-        lines = [line.strip() for line in rec.splitlines() if line.strip()]
-        if not lines:
-            continue
+        if "\x1d" in rec:
+            meta_part, files_part = rec.split("\x1d", 1)
+        else:
+            meta_part, files_part = rec, ""
 
-        header = lines[0]
-        fields = header.split("\x1f")
+        fields = meta_part.split("\x1f", 4)
         if len(fields) < 4:
             continue
 
-        sha, date, author, subject = fields[0], fields[1], fields[2], fields[3]
-        files = lines[1:]
+        sha, date, author, subject = (
+            fields[0].strip(),
+            fields[1].strip(),
+            fields[2].strip(),
+            fields[3].strip(),
+        )
+        body = fields[4].strip() if len(fields) >= 5 else ""
+        files = [line.strip() for line in files_part.splitlines() if line.strip()]
 
-        commit = parse_commit_line(sha, date, author, subject, files)
+        commit = parse_commit_line(sha, date, author, subject, files, body=body)
         commits.append(commit)
 
     return commits

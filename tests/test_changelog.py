@@ -2,6 +2,7 @@
 Unit tests for desktop & monorepo changelog generator (scripts/changelog.py).
 """
 
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -17,6 +18,7 @@ from scripts.changelog import (
     is_ios_commit,
     format_bullet,
     categorize_commits,
+    get_commits_for_range,
     render_release_section,
     render_unreleased_section,
     render_compare_links,
@@ -240,4 +242,129 @@ All notable changes to this project will be documented in this file.
     test_file.write_text(valid_content, encoding="utf-8")
     with patch("scripts.changelog.get_desktop_tags", return_value=["v0.20.0"]):
         assert check_changelog(changelog_path=test_file) is True
+
+
+def test_parse_commit_line_breaking_subject_bang():
+    c1 = parse_commit_line(
+        "sha1", "2026-12-11", "Dev", "feat!: drop legacy format", ["src/file.py"]
+    )
+    assert c1.commit_type == "feat"
+    assert c1.scope is None
+    assert c1.is_breaking is True
+    assert c1.description == "drop legacy format"
+
+    c2 = parse_commit_line(
+        "sha2", "2026-12-11", "Dev", "refactor(db)!: remove legacy schema", ["src/db.py"]
+    )
+    assert c2.commit_type == "refactor"
+    assert c2.scope == "db"
+    assert c2.is_breaking is True
+
+    c3 = parse_commit_line(
+        "sha3", "2026-12-11", "Dev", "feat(ui): add button", ["src/ui.py"]
+    )
+    assert c3.is_breaking is False
+
+    c4 = parse_commit_line(
+        "sha4", "2026-12-11", "Dev", "style(gui): format imports", ["src/ui.py"]
+    )
+    assert c4.commit_type == "style"
+    assert c4.is_breaking is False
+
+
+def test_parse_commit_line_breaking_body_footer():
+    c1 = parse_commit_line(
+        "sha1",
+        "2026-12-11",
+        "Dev",
+        "feat(cli): simplify options",
+        ["scripts/desktop_version.py"],
+        body="Details here.\n\nBREAKING CHANGE: --commit flag removed",
+    )
+    assert c1.is_breaking is True
+
+    c2 = parse_commit_line(
+        "sha2",
+        "2026-12-11",
+        "Dev",
+        "refactor: overhaul config",
+        ["src/config.py"],
+        body="BREAKING-CHANGE: old env vars ignored",
+    )
+    assert c2.is_breaking is True
+
+    c3 = parse_commit_line(
+        "sha3",
+        "2026-12-11",
+        "Dev",
+        "Update API",
+        ["src/api.py"],
+        body="BREAKING CHANGE: signature changed",
+    )
+    assert c3.commit_type is None
+    assert c3.is_breaking is True
+
+    c4 = parse_commit_line(
+        "sha4",
+        "2026-12-11",
+        "Dev",
+        "docs: mention breaking change policy",
+        ["README.md"],
+        body="This explains what a breaking change means in prose.",
+    )
+    assert c4.is_breaking is False
+
+
+def test_get_commits_for_range_multiline_body_and_files(tmp_path: Path):
+    def git(*args: str) -> str:
+        res = subprocess.run(
+            ["git", *args],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+
+    git("init")
+    git("config", "user.name", "Test User")
+    git("config", "user.email", "test@example.com")
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("a = 1\n", encoding="utf-8")
+    git("add", "src/a.py")
+    git("commit", "-m", "chore: init")
+    git("tag", "v0.1.0")
+
+    (tmp_path / "src" / "a.py").write_text("a = 2\n", encoding="utf-8")
+    (tmp_path / "src" / "b.py").write_text("b = 1\n", encoding="utf-8")
+    git("add", "src/a.py", "src/b.py")
+    git(
+        "commit",
+        "-m",
+        "feat(core): add feature",
+        "-m",
+        "First paragraph.\n\nBREAKING CHANGE: drops old API",
+    )
+    sha2 = git("rev-parse", "HEAD")
+
+    (tmp_path / "src" / "a.py").write_text("a = 3\n", encoding="utf-8")
+    git("add", "src/a.py")
+    git("commit", "-m", "fix!: quick fix")
+    sha3 = git("rev-parse", "HEAD")
+
+    commits = get_commits_for_range("v0.1.0..HEAD", cwd=tmp_path)
+    assert len(commits) == 2
+
+    assert commits[0].sha == sha2
+    assert commits[0].commit_type == "feat"
+    assert commits[0].scope == "core"
+    assert commits[0].is_breaking is True
+    assert commits[0].files == ["src/a.py", "src/b.py"]
+
+    assert commits[1].sha == sha3
+    assert commits[1].commit_type == "fix"
+    assert commits[1].scope is None
+    assert commits[1].is_breaking is True
+    assert commits[1].files == ["src/a.py"]
 
