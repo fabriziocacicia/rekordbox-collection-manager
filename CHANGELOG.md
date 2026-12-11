@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Maintenance
 
+- **build**: Fail fast on ad-hoc code signing errors, verify signatures with `codesign --verify --deep --strict`, and check Mach-O binaries for local dependency leaks via `otool -L` in `scripts/build_app.sh` (#60)
 - **ci**: Add native `macos-latest` (`arm64`) GitHub Actions workflow (`.github/workflows/ci.yml`) running `scripts/changelog.py --check` and parallelized `uv run pytest -n auto` (`pytest-xdist`) with `uv` dependency caching on PRs and pushes to `main` (#46)
 
 ## [0.24.4] - 2026-12-09
