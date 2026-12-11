@@ -34,6 +34,7 @@ from scripts.desktop_version import (
     get_expected_zip_path,
     get_git_checkpoint,
     infer_bump_from_commits,
+    main,
     publish_git_push,
     publish_github_release,
     rollback_to_checkpoint,
@@ -1053,5 +1054,102 @@ def test_run_release_pipeline_explicit_override_skips_infer(tmp_path):
         )
 
     mock_infer.assert_not_called()
+
+
+@pytest.mark.parametrize("argv", [[], ["current"], ["show"]])
+def test_main_inspection_modes_print_current_version(tmp_path, capsys, argv):
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('version = "0.24.4"\n')
+
+    with patch("scripts.desktop_version.PYPROJECT_PATH", pyproject), \
+         patch("scripts.desktop_version.run_release_pipeline") as mock_pipeline:
+        main(argv)
+
+    mock_pipeline.assert_not_called()
+    out = capsys.readouterr().out
+    assert "0.24.4" in out
+
+
+def test_main_release_without_action_triggers_auto_pipeline():
+    with patch("scripts.desktop_version.run_release_pipeline") as mock_pipeline:
+        main(["--release", "--dry-run"])
+
+    mock_pipeline.assert_called_once_with(
+        action=None,
+        target_version=None,
+        yes=False,
+        draft=False,
+        dry_run=True,
+    )
+
+
+def test_main_release_with_explicit_overrides():
+    with patch("scripts.desktop_version.run_release_pipeline") as mock_pipeline:
+        main(["minor", "--release", "-y", "--draft"])
+        mock_pipeline.assert_called_once_with(
+            action="minor",
+            target_version=None,
+            yes=True,
+            draft=True,
+            dry_run=False,
+        )
+
+    with patch("scripts.desktop_version.run_release_pipeline") as mock_pipeline:
+        main(["set", "1.0.0", "--release"])
+        mock_pipeline.assert_called_once_with(
+            action="set",
+            target_version="1.0.0",
+            yes=False,
+            draft=False,
+            dry_run=False,
+        )
+
+
+@pytest.mark.parametrize("argv", [["current", "--release"], ["show", "--release"]])
+def test_main_rejects_current_or_show_with_release(capsys, argv):
+    with pytest.raises(SystemExit) as exc_info:
+        main(argv)
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "--release" in err
+
+
+@pytest.mark.parametrize("argv", [["patch"], ["minor"], ["major"], ["set", "1.0.0"]])
+def test_main_rejects_standalone_bump_actions_without_release(capsys, argv):
+    with pytest.raises(SystemExit) as exc_info:
+        main(argv)
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "--release" in err
+    assert "--dry-run" in err
+
+
+@pytest.mark.parametrize("argv", [["-y"], ["--yes"], ["--draft"], ["--dry-run"]])
+def test_main_rejects_release_only_flags_without_release(capsys, argv):
+    with pytest.raises(SystemExit) as exc_info:
+        main(argv)
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "--release" in err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--commit"],
+        ["--tag"],
+        ["--no-uv-lock"],
+        ["--no-changelog"],
+        ["patch", "--commit", "--tag"],
+    ],
+)
+def test_main_rejects_removed_standalone_flags(argv):
+    with pytest.raises(SystemExit) as exc_info:
+        main(argv)
+
+    assert exc_info.value.code == 2
 
 

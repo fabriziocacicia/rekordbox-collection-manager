@@ -863,30 +863,27 @@ def run_release_pipeline(
         raise
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Rekordbox Collection Manager Desktop Semantic Versioning Manager",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples:
-  %(prog)s                      # Show current desktop version
-  %(prog)s patch                # Bump patch: 0.9.0 -> 0.9.1
-  %(prog)s minor                # Bump minor: 0.9.0 -> 0.10.0
-  %(prog)s major                # Bump major: 0.9.0 -> 1.0.0
-  %(prog)s set 1.0.0            # Set specific SemVer
-  %(prog)s patch --commit --tag # Bump patch, commit to git, and create tag vX.Y.Z
-  %(prog)s patch --release      # Automated patch release with interactive confirmation
-  %(prog)s minor --release -y   # Automated minor release without prompt (one-shot)
-  %(prog)s minor --release --draft # Automated minor release staged as draft
-  %(prog)s patch --release --dry-run # Preview release without touching files or network
+  %(prog)s                          # Show current desktop version
+  %(prog)s --release                # Auto-calculate SemVer bump from commits and release
+  %(prog)s --release --dry-run      # Preview auto-calculated release without touching files or network
+  %(prog)s --release -y             # Unattended one-shot release with auto-calculated version
+  %(prog)s --release --draft        # Stage auto-calculated release as GitHub draft
+  %(prog)s minor --release          # Override auto-calculation with explicit minor bump
+  %(prog)s set 1.0.0 --release      # Override auto-calculation with explicit SemVer
 """,
     )
 
     parser.add_argument(
         "action",
         nargs="?",
-        default="current",
+        default=None,
         choices=["current", "show", "patch", "minor", "major", "set"],
-        help="Action to perform (default: current)",
+        help="Inspection action ('current'/'show') or release override ('patch', 'minor', 'major', 'set')",
     )
     parser.add_argument(
         "version",
@@ -910,34 +907,22 @@ def main() -> None:
         help="Create GitHub release in draft status instead of public",
     )
     parser.add_argument(
-        "--commit",
-        action="store_true",
-        help="Automatically git commit the version bump (and uv.lock)",
-    )
-    parser.add_argument(
-        "--tag",
-        action="store_true",
-        help="Automatically create an annotated git tag (e.g., v0.9.1)",
-    )
-    parser.add_argument(
-        "--no-uv-lock",
-        action="store_true",
-        help="Skip synchronizing uv.lock",
-    )
-    parser.add_argument(
-        "--no-changelog",
-        action="store_true",
-        help="Skip rotating CHANGELOG.md upon version bump",
-    )
-    parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Preview changes without modifying project files",
+        help="Preview release without modifying project files or running network calls",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+
+    if args.version is not None and args.action != "set":
+        parser.error("A target version argument is only valid with the 'set' action.")
 
     if args.release:
+        if args.action in ("current", "show"):
+            parser.error(
+                f"Action '{args.action}' cannot be combined with --release. "
+                "Omit the action to auto-calculate or pass patch|minor|major|set."
+            )
         run_release_pipeline(
             action=args.action,
             target_version=args.version,
@@ -947,6 +932,15 @@ def main() -> None:
         )
         return
 
+    if args.action in ("patch", "minor", "major", "set"):
+        parser.error(
+            f"Action '{args.action}' requires --release. "
+            "Use --release (or --release --dry-run to preview without changes)."
+        )
+
+    if args.yes or args.draft or args.dry_run:
+        parser.error("Flags -y/--yes, --draft, and --dry-run require --release.")
+
     if not PYPROJECT_PATH.exists():
         print(f"❌ Error: Cannot find pyproject.toml at {PYPROJECT_PATH}", file=sys.stderr)
         sys.exit(1)
@@ -954,53 +948,8 @@ def main() -> None:
     content = PYPROJECT_PATH.read_text(encoding="utf-8")
     curr_version = get_current_version(content)
 
-    if args.action in ("current", "show"):
-        print(f"💻 Rekordbox Collection Manager Desktop:")
-        print(f"   Version (SemVer): {curr_version}")
-        return
-
-    # Determine new version
-    if args.action in ("patch", "minor", "major"):
-        new_version = bump_semver(curr_version, args.action)
-    elif args.action == "set":
-        if not args.version:
-            print("❌ Error: Must specify a version string when using 'set' (e.g., ./scripts/desktop_version.py set 1.0.0)", file=sys.stderr)
-            sys.exit(1)
-        validate_semver(args.version)
-        new_version = args.version
-    else:
-        new_version = curr_version
-
-    print("💻 Rekordbox Collection Manager Desktop Version Bump:")
-    print(f"   Version: {curr_version} -> {new_version}")
-
-    update_pyproject(new_version, dry_run=args.dry_run)
-
-    uv_lock_updated = False
-    if not args.dry_run and not args.no_uv_lock:
-        uv_lock_updated = update_uv_lock(dry_run=args.dry_run)
-
-    changelog_updated = False
-    if not args.no_changelog and CHANGELOG_PATH.exists():
-        try:
-            changelog_updated, _ = sync_changelog_for_release(
-                new_version,
-                cwd=PROJECT_ROOT,
-                changelog_path=CHANGELOG_PATH,
-                dry_run=args.dry_run,
-            )
-        except Exception as e:
-            print(f"⚠️  Warning: Failed to rotate CHANGELOG.md: {e}", file=sys.stderr)
-
-    if not args.dry_run:
-        print("✅ pyproject.toml updated successfully.")
-        if args.commit or args.tag:
-            git_commit_and_tag(
-                new_version,
-                create_tag=args.tag,
-                uv_lock_updated=uv_lock_updated,
-                changelog_updated=changelog_updated,
-            )
+    print("💻 Rekordbox Collection Manager Desktop:")
+    print(f"   Version (SemVer): {curr_version}")
 
 
 if __name__ == "__main__":
