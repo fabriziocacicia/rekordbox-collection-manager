@@ -1,6 +1,6 @@
 # Spec Delta: Desktop Release Auto-SemVer & CLI Simplification
 
-Status: proposed  
+Status: implemented  
 **Issue**: [#62](https://github.com/fabriziocacicia/rekordbox-collection-manager/issues/62)  
 **Branch**: `build/desktop-release-auto-semver`  
 **Parent Spec**: [desktop-release-automation-spec.md](file:///Users/fabriziocacicia/Projects/Personal/Music/rekordbox-collection-manager/docs/specs/desktop-release-automation-spec.md)
@@ -106,23 +106,23 @@ When `run_release_pipeline()` is invoked with `action=None` (or `"auto"`):
 
 ## Success Criteria
 
-- [ ] `scripts/desktop_version.py`, `current`, and `show` print the current desktop version and perform zero mutations.
-- [ ] `scripts/desktop_version.py --commit`, `--tag`, `--no-uv-lock`, `--no-changelog`, and `patch|minor|major|set` without `--release` are rejected with clear guidance toward `--release`.
-- [ ] `scripts/desktop_version.py current|show --release` fails cleanly with a clear error.
-- [ ] `scripts/desktop_version.py --release` (with optional `-y`, `--draft`, `--dry-run`) auto-calculates the bump from `<latest_v_tag>..HEAD` covering all precedence cases:
-  - [ ] `type!:` or `BREAKING CHANGE:` / `BREAKING-CHANGE:` on `0.x.y` → `minor`.
-  - [ ] `type!:` or `BREAKING CHANGE:` / `BREAKING-CHANGE:` on `>= 1.x.y` → `major`.
-  - [ ] `feat` (without breaking on `>= 1.x.y`) → `minor`.
-  - [ ] `fix`, `perf`, `refactor` → `patch`.
-  - [ ] Highest precedence wins when mixed commits exist.
-  - [ ] Noise (`Merge ...`, `chore(desktop): bump version ...`) and iOS-only commits (`feat(ios): ...`, `ios/`-only changes) are ignored.
-  - [ ] Maintenance-only (`chore`, `docs`, `ci`, `build`, `test`, `style`, non-conventional) or zero desktop commits fail with an informative error suggesting explicit override.
-  - [ ] Missing `v*` tags fail with an informative error suggesting explicit override (`set X.Y.Z --release`).
-- [ ] Explicit overrides (`patch|minor|major|set X.Y.Z --release`) bypass auto-calculation and work as before.
-- [ ] Release header, `--dry-run` preview, and confirmation summary clearly show `base_tag`, inferred `bump_type`, and triggering commit(s).
-- [ ] `uv run pytest -n auto` passes with comprehensive unit tests in `tests/test_desktop_release.py` and `tests/test_changelog.py`.
-- [ ] `uv run python scripts/changelog.py --check` passes.
-- [ ] Proactive zero-drift updates applied to `README.md`, `AGENTS.md`, `scripts/README.md`, and `CHANGELOG.md` (`## [Unreleased]`), and upon completion this delta outcome is folded into `docs/specs/desktop-release-automation-spec.md` with `Status: implemented`.
+- [x] `scripts/desktop_version.py`, `current`, and `show` print the current desktop version and perform zero mutations.
+- [x] `scripts/desktop_version.py --commit`, `--tag`, `--no-uv-lock`, `--no-changelog`, and `patch|minor|major|set` without `--release` are rejected with clear guidance toward `--release`.
+- [x] `scripts/desktop_version.py current|show --release` fails cleanly with a clear error.
+- [x] `scripts/desktop_version.py --release` (with optional `-y`, `--draft`, `--dry-run`) auto-calculates the bump from `<latest_v_tag>..HEAD` covering all precedence cases:
+  - [x] `type!:` or `BREAKING CHANGE:` / `BREAKING-CHANGE:` on `0.x.y` → `minor`.
+  - [x] `type!:` or `BREAKING CHANGE:` / `BREAKING-CHANGE:` on `>= 1.x.y` → `major`.
+  - [x] `feat` (without breaking on `>= 1.x.y`) → `minor`.
+  - [x] `fix`, `perf`, `refactor` → `patch`.
+  - [x] Highest precedence wins when mixed commits exist.
+  - [x] Noise (`Merge ...`, `chore(desktop): bump version ...`) and iOS-only commits (`feat(ios): ...`, `ios/`-only changes) are ignored.
+  - [x] Maintenance-only (`chore`, `docs`, `ci`, `build`, `test`, `style`, non-conventional) or zero desktop commits fail with an informative error suggesting explicit override.
+  - [x] Missing `v*` tags fail with an informative error suggesting explicit override (`set X.Y.Z --release`).
+- [x] Explicit overrides (`patch|minor|major|set X.Y.Z --release`) bypass auto-calculation and work as before.
+- [x] Release header, `--dry-run` preview, and confirmation summary clearly show `base_tag`, inferred `bump_type`, and triggering commit(s).
+- [x] `uv run pytest -n auto` passes with comprehensive unit tests in `tests/test_desktop_release.py` and `tests/test_changelog.py`.
+- [x] `uv run python scripts/changelog.py --check` passes.
+- [x] Proactive zero-drift updates applied to `README.md`, `AGENTS.md`, `scripts/README.md`, and `CHANGELOG.md` (`## [Unreleased]`), and upon completion this delta outcome is folded into `docs/specs/desktop-release-automation-spec.md` with `Status: implemented`.
 
 ---
 
