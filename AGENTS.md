@@ -5,7 +5,7 @@ A native macOS desktop application (PySide6 / Qt6), background sync daemon (`lau
 
 ## Tech Stack
 - **Desktop / Core**: Python >= 3.11, `uv`, PySide6 (Qt6), `pyrekordbox` (SQLCipher/SQLite), `mutagen` (audio metadata), `libsql-client` (Turso HTTP pipeline), `pyobjc-framework-cocoa` (macOS workspace observer), `questionary` (CLI prompts).
-- **Testing**: `pytest` (Headless Qt configured via `QT_QPA_PLATFORM=offscreen` in `tests/conftest.py`).
+- **Testing**: `pytest`, `pytest-xdist` (Headless Qt configured via `QT_QPA_PLATFORM=offscreen` in `tests/conftest.py`).
 - **Mobile Companion**: Swift 5.0, SwiftUI, SQLite, iOS >= 17.0 (`ios/RekordboxCompanion/`).
 - **Package & Build Management**: `uv_build`, `pyproject.toml`, `uv.lock`, PyInstaller standalone packaging (`scripts/rekordbox_manager.spec`, `scripts/build_app.sh`).
 
@@ -14,9 +14,11 @@ A native macOS desktop application (PySide6 / Qt6), background sync daemon (`lau
 ## Essential Commands
 
 ### Development & Testing
-- Run test suite: `uv run pytest`
+- Run test suite in parallel (recommended): `uv run pytest -n auto`
+- Run test suite sequentially: `uv run pytest`
 - Run single test file: `uv run pytest tests/test_replace_file.py`
 - Run test matching keyword: `uv run pytest -k "test_play_count"`
+- Automated CI: `.github/workflows/ci.yml` (`macos-latest` `arm64`, runs `uv sync --locked`, `scripts/changelog.py --check`, and `uv run pytest -n auto` on PRs and pushes to `main`)
 
 ### Desktop Application & CLIs
 - Launch Desktop GUI: `uv run rekordbox-manager` (or `uv run rekordbox-gui`)
@@ -98,6 +100,8 @@ A native macOS desktop application (PySide6 / Qt6), background sync daemon (`lau
   - Deployment, packaging, and version synchronization utilities.
 - `tests/`:
   - Unit and integration tests (isolated test databases and mock fixtures).
+- `.github/workflows/`:
+  - `ci.yml`: GitHub Actions CI pipeline (`macos-latest` `arm64`, `uv` dependency caching, `scripts/changelog.py --check`, parallel `pytest -n auto`).
 
 ---
 

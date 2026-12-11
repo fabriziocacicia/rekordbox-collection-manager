@@ -44,7 +44,7 @@ flowchart TD
 - `src`: [src](./src/README.md) - Source root (`module-root = "src"` in `pyproject.toml`) housing the core Python library, CLI entry points, macOS `launchd` sync daemon, analytics engine, backup/restore, Turso sync ([`rekordbox_collection_manager`](./src/rekordbox_collection_manager/README.md)), PySide6 desktop GUI ([`gui`](./src/rekordbox_collection_manager/gui/README.md)), and custom analytics chart widgets ([`analytics_widgets`](./src/rekordbox_collection_manager/gui/analytics_widgets/README.md)).
 - `ios`: [ios](./ios/README.md) - SwiftUI iOS companion subtree containing the Xcode project container ([`RekordboxCompanion`](./ios/RekordboxCompanion/README.md)) and single application target (`iOS 17.0`, `Swift 5.0`) with Turso config, domain models, SQLite/HTTP sync services, and SwiftUI views.
 - `scripts`: [scripts](./scripts/README.md) - Operational bash/Python utilities for macOS Rekordbox backup and restore (`backup_rekordbox_mac.sh`, `restore_rekordbox_mac.sh`), standalone `.app` bundle packaging (`build_app.sh`, `rekordbox_manager.spec`), changelog extraction and Keep a Changelog 1.1.0 maintenance (`changelog.py`), and desktop/iOS SemVer release management (`desktop_version.py`, `ios_version.py`).
-- Non-contract directories: `tests/` (pytest test suite) and `assets/` (application icon assets: `icon.icns`, `icon.png`, `icon.svg`).
+- Non-contract directories: `.github/workflows/` (GitHub Actions CI), `tests/` (pytest test suite), and `assets/` (application icon assets: `icon.icns`, `icon.png`, `icon.svg`).
 
 ## Global Invariants
 - **Rekordbox Process Mutual Exclusion**: Database mutations, backups, restores, and Turso syncs abort whenever Pioneer Rekordbox is running (`[src/rekordbox_collection_manager/utils.py:is_rekordbox_running]`, `[src/rekordbox_collection_manager/utils.py:ensure_rekordbox_not_running]`, `[src/rekordbox_collection_manager/backup_restore.py:create_database_backup]`, `[src/rekordbox_collection_manager/backup_restore.py:perform_restore]`, `[src/rekordbox_collection_manager/turso_sync.py:run_sync_cycle]`, `[src/rekordbox_collection_manager/daemon.py:RekordboxAppObserver]`, `[scripts/backup_rekordbox_mac.sh:pgrep]`, `[scripts/restore_rekordbox_mac.sh:SKIP_PROCESS_CHECK]`) unless explicitly bypassed (`force=True` / `--force` or `SKIP_PROCESS_CHECK=1`). The desktop GUI enforces this with a `3000ms` `safety_timer` across views (`[src/rekordbox_collection_manager/gui/main_window.py:MainWindow]`).
@@ -61,7 +61,8 @@ flowchart TD
 - **macOS Filesystem, Backups, Artwork & OS Integrations**: Creates/restores backup trees under `~/Music/rekordbox/Backups/`, removes stale `-wal`/`-shm` files on restore, moves/renames/Finder-trashes audio files (`osascript`), writes `PIONEER/Artwork` JPEGs and `~/.cache/rekordbox-collection-manager/artwork_cache`, persists `~/.config/rekordbox-collection-manager/sync_state.json`, writes `.m3u8`/XML exports, manages the `launchd` service (`~/Library/LaunchAgents/...` via `launchctl`), compiles/signs `dist/Rekordbox Collection Manager.app`, and mutates `pyproject.toml`/`uv.lock`/`project.pbxproj` plus git commits/tags when release scripts are run with `--commit`/`--tag`.
 
 ## System Verification
-- Run: `uv run pytest`
+- Run: `uv run pytest -n auto` (or `uv run pytest` sequentially) and `uv run python scripts/changelog.py --check`
+- Automated CI: [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `scripts/changelog.py --check` and `uv run pytest -n auto` on `macos-latest` (`arm64`) for every PR and push to `main`.
 - Optional iOS build verification (no XCTest target exists in `RekordboxCompanion.xcodeproj`): `xcodebuild -project ios/RekordboxCompanion/RekordboxCompanion.xcodeproj -scheme RekordboxCompanion build`
 
 ---
@@ -523,11 +524,19 @@ Backups are organized in `~/Music/rekordbox/Backups/` (alongside Rekordbox's `Re
 
 ## Development & Testing
 
-### Running Tests
+### Running Tests & CI
 ```bash
-# Run full pytest test suite (420+ tests)
+# Run full pytest test suite in parallel (600+ tests, recommended)
+uv run pytest -n auto
+
+# Run sequentially or target a single test file
 uv run pytest
+uv run pytest tests/test_utils.py
+
+# Validate CHANGELOG.md structure and compare links
+uv run python scripts/changelog.py --check
 ```
+Every pull request and push to `main` automatically runs these checks on `macos-latest` (`arm64`) via [`.github/workflows/ci.yml`](.github/workflows/ci.yml) with `uv` dependency caching.
 
 ### Adding New Tools
 Each CLI tool is self-contained in a single file under `src/rekordbox_collection_manager/`:
